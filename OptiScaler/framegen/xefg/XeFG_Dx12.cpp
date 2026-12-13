@@ -103,6 +103,8 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
         _appliedDebugTag.reset();
         _appliedDebugOnlyInterpolation.reset();
         _lastMemorySampleMs = 0;
+        _memoryBudgetAdapter.Reset();
+        _memoryBudgetAdapterLuid = {};
         _lastTimingReportMs = 0;
         _timingSamples = _timingFallbacks = _invalidGameTimes = _invalidOptiTimes = 0;
         _gameTimeSum = _optiTimeSum = _gameTimeMax = _optiTimeMax = 0.0;
@@ -214,13 +216,15 @@ xefg_swapchain_d3d12_resource_data_t XeFG_Dx12::GetResourceData(FG_ResourceType 
 
     xefg_swapchain_d3d12_resource_data_t resourceParam = {};
 
-    if (!_frameResources[index].contains(type))
+    auto& resources = _frameResources[index];
+    const auto resourceIt = resources.find(type);
+    if (resourceIt == resources.end())
     {
         LOG_WARN("Resource type not found: {} for index: {}", magic_enum::enum_name(type), index);
         return resourceParam;
     }
 
-    auto fResource = &_frameResources[index].at(type);
+    auto fResource = &resourceIt->second;
 
     resourceParam.validity = (fResource->validity == FG_ResourceValidity::ValidNow)
                                  ? XEFG_SWAPCHAIN_RV_ONLY_NOW
@@ -699,23 +703,32 @@ void XeFG_Dx12::SampleMemoryBudget()
         return;
     _lastMemorySampleMs = now;
 
-    // Match the D3D12 device by LUID, rather than assuming adapter zero.
-    IDXGIFactory4* factory = nullptr;
-    if (FAILED(_swapChain->GetParent(IID_PPV_ARGS(&factory))) || factory == nullptr)
-        return;
-
-    IDXGIAdapter3* adapter = nullptr;
+    // Cache the process-local telemetry adapter; avoid enumerating it in the render path
+    // every five seconds. Reacquire on a device change, reset, or failed local query.
     const auto luid = _device->GetAdapterLuid();
-    const auto hr = factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter));
-    factory->Release();
-    if (FAILED(hr) || adapter == nullptr)
-        return;
+    if (!_memoryBudgetAdapter || _memoryBudgetAdapterLuid.LowPart != luid.LowPart ||
+        _memoryBudgetAdapterLuid.HighPart != luid.HighPart)
+    {
+        _memoryBudgetAdapter.Reset();
+        Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+        if (FAILED(_swapChain->GetParent(IID_PPV_ARGS(factory.GetAddressOf()))) || !factory)
+            return;
+
+        if (FAILED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(_memoryBudgetAdapter.GetAddressOf()))) ||
+            !_memoryBudgetAdapter)
+        {
+            _memoryBudgetAdapter.Reset();
+            return;
+        }
+        _memoryBudgetAdapterLuid = luid;
+    }
 
     DXGI_QUERY_VIDEO_MEMORY_INFO local {};
     DXGI_QUERY_VIDEO_MEMORY_INFO nonLocal {};
-    const auto localResult = adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local);
-    const auto nonLocalResult = adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &nonLocal);
-    adapter->Release();
+    const auto localResult = _memoryBudgetAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local);
+    const auto nonLocalResult = _memoryBudgetAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &nonLocal);
+    if (FAILED(localResult))
+        _memoryBudgetAdapter.Reset();
 
     constexpr UINT64 MiB = 1024ull * 1024ull;
     if (SUCCEEDED(localResult))
@@ -783,10 +796,11 @@ bool XeFG_Dx12::Dispatch()
 
     LOG_DEBUG("_frameCount: {}, willDispatchFrame: {}, fIndex: {}", _frameCount, willDispatchFrame, fIndex);
 
-    if (!_resourceReady[fIndex].contains(FG_ResourceType::Depth) ||
-        !_resourceReady[fIndex].at(FG_ResourceType::Depth) ||
-        !_resourceReady[fIndex].contains(FG_ResourceType::Velocity) ||
-        !_resourceReady[fIndex].at(FG_ResourceType::Velocity))
+    const auto& ready = _resourceReady[fIndex];
+    const auto depthReady = ready.find(FG_ResourceType::Depth);
+    const auto velocityReady = ready.find(FG_ResourceType::Velocity);
+    if (depthReady == ready.end() || !depthReady->second ||
+        velocityReady == ready.end() || !velocityReady->second)
     {
         LOG_WARN("Depth or Velocity is not ready, skipping");
         return false;
@@ -1232,6 +1246,10 @@ void XeFG_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgConstants)
 
 void XeFG_Dx12::ReleaseObjects()
 {
+    _memoryBudgetAdapter.Reset();
+    _memoryBudgetAdapterLuid = {};
+    _lastMemorySampleMs = 0;
+
     for (size_t i = 0; i < BUFFER_COUNT; i++)
     {
         // GPU can still be executing them
