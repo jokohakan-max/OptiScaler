@@ -101,6 +101,7 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
 
         _appliedDebugTag.reset();
         _appliedDebugOnlyInterpolation.reset();
+        _lastMemorySampleMs = 0;
         LOG_INFO("XeFG context created");
         result = XeFGProxy::SetLoggingCallback()(_swapChainContext, XEFG_SWAPCHAIN_LOGGING_LEVEL_DEBUG, xefgLogCallback,
                                                  nullptr);
@@ -684,6 +685,47 @@ bool XeFG_Dx12::Shutdown()
     return true;
 }
 
+void XeFG_Dx12::SampleMemoryBudget()
+{
+    if (_device == nullptr || _swapChain == nullptr)
+        return;
+
+    const auto now = GetTickCount64();
+    if (_lastMemorySampleMs != 0 && now - _lastMemorySampleMs < 5000)
+        return;
+    _lastMemorySampleMs = now;
+
+    // Match the D3D12 device by LUID, rather than assuming adapter zero.
+    IDXGIFactory4* factory = nullptr;
+    if (FAILED(_swapChain->GetParent(IID_PPV_ARGS(&factory))) || factory == nullptr)
+        return;
+
+    IDXGIAdapter3* adapter = nullptr;
+    const auto luid = _device->GetAdapterLuid();
+    const auto hr = factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter));
+    factory->Release();
+    if (FAILED(hr) || adapter == nullptr)
+        return;
+
+    DXGI_QUERY_VIDEO_MEMORY_INFO local {};
+    DXGI_QUERY_VIDEO_MEMORY_INFO nonLocal {};
+    const auto localResult = adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local);
+    const auto nonLocalResult = adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &nonLocal);
+    adapter->Release();
+
+    constexpr UINT64 MiB = 1024ull * 1024ull;
+    if (SUCCEEDED(localResult))
+    {
+        LOG_INFO("GTXLab VRAM: local used={} MiB budget={} MiB headroom={} MiB over={} MiB",
+                 local.CurrentUsage / MiB, local.Budget / MiB,
+                 (local.Budget > local.CurrentUsage ? local.Budget - local.CurrentUsage : 0) / MiB,
+                 (local.CurrentUsage > local.Budget ? local.CurrentUsage - local.Budget : 0) / MiB);
+    }
+    if (SUCCEEDED(nonLocalResult))
+        LOG_INFO("GTXLab VRAM: nonlocal used={} MiB budget={} MiB", nonLocal.CurrentUsage / MiB,
+                 nonLocal.Budget / MiB);
+}
+
 bool XeFG_Dx12::Dispatch()
 {
     LOG_FUNC();
@@ -695,6 +737,8 @@ bool XeFG_Dx12::Dispatch()
 
     if (!IsActive() || IsPaused())
         return false;
+
+    SampleMemoryBudget();
 
     LOG_DEBUG("_frameCount: {}, willDispatchFrame: {}, fIndex: {}", _frameCount, willDispatchFrame, fIndex);
 
