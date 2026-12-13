@@ -73,6 +73,8 @@ class IFGFeature
     UINT64 _frameCount = 0;
     bool _allowLowerFrameId = false;
     UINT64 _lastDispatchedFrame = 0;
+    ULONGLONG _lastFrameJumpWarningMs = 0;
+    UINT64 _suppressedFrameJumpWarnings = 0;
     UINT64 _presentFrame = 0; // The frame the next present shows, from inputs that know it, 0 = unknown
     UINT64 _lastFGFrame = 0;
     bool _waitingNewFrameData = false;
