@@ -32,6 +32,17 @@ class IFeature_Dx12 : public virtual IFeature
 
     void RestoreBarriers(ID3D12GraphicsCommandList* InCommandList);
 
+    // Reuse already collected GPU timestamp samples; no extra queries or GPU waits.
+    struct GpuStageStats
+    {
+        double sum = 0.0;
+        double peak = 0.0;
+        unsigned int count = 0;
+    };
+    std::array<GpuStageStats, 3> _gpuStageStats {};
+    ULONGLONG _lastGpuStageReportMs = 0;
+    void ReportGpuStageTimes();
+
     // PadToMaxUpscaleSize quirk, the inputs padded to the max upscale size's render size and the output crop
     enum PadSlot : uint8_t
     {
