@@ -5,6 +5,7 @@
 #include <array>
 #include <span>
 #include <utility>
+#include <cmath>
 
 #include "IFeature_Dx12.h"
 #include "State.h"
@@ -334,7 +335,12 @@ bool IFeature_Dx12::Init(ID3D12Device* InDevice, ID3D12GraphicsCommandList* InCo
         if (!Config::Instance()->OverlayMenu.value_or_default() && (Imgui == nullptr || Imgui.get() == nullptr))
             Imgui = std::make_unique<Menu_Dx12>(Util::GetProcessWindow(), InDevice);
 
-        OutputScaler = std::make_unique<OS_Dx12>("Output Scaling", InDevice, (TargetWidth() < DisplayWidth()));
+        // Skip the unused pipeline, descriptor heaps and timestamp resources until needed.
+        OutputScaler.reset();
+        if (Config::Instance()->OutputScalingEnabled.value_or_default())
+            OutputScaler = std::make_unique<OS_Dx12>("Output Scaling", InDevice, (TargetWidth() < DisplayWidth()));
+        _gpuStageStats = {};
+        _lastGpuStageReportMs = 0;
         RCAS = std::make_unique<RCAS_Dx12>("RCAS", InDevice);
         // DLSS/DLSSD take the bias mask as is
         if (GetUpscalerType() != Upscaler::DLSS && GetUpscalerType() != Upscaler::DLSSD)
@@ -397,7 +403,13 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     bool useOutputScaling =
         Config::Instance()->OutputScalingEnabled.value_or_default() && (LowResMV() || RenderWidth() == DisplayWidth());
 
-    if (!OutputScaler->IsInit())
+    if (useOutputScaling && OutputScaler == nullptr)
+    {
+        OutputScaler = std::make_unique<OS_Dx12>("Output Scaling", Device, (TargetWidth() < DisplayWidth()));
+        LOG_INFO("GTXLab: created output scaler on demand");
+    }
+
+    if (useOutputScaling && !OutputScaler->IsInit())
         useOutputScaling = false;
 
     // Smaller upscale sizes run at the max one, padded inputs and the upscale size cropped from the output
@@ -747,16 +759,52 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
 
 std::optional<double> IFeature_Dx12::ReadUpscalerTime(void* commandQueueVoid)
 {
-    if (!UpscalerTime || !RCAS || !OutputScaler)
+    if (!UpscalerTime || !RCAS || commandQueueVoid == nullptr)
         return std::nullopt;
 
     ID3D12CommandQueue* commandQueue = (ID3D12CommandQueue*) commandQueueVoid;
 
     lastUpscalerTime = UpscalerTime->ReadGpuTime(commandQueue);
     lastRcasTime = RCAS->ReadGpuTime(commandQueue);
-    lastOutputScalingTime = OutputScaler->ReadGpuTime(commandQueue);
+    lastOutputScalingTime = OutputScaler ? OutputScaler->ReadGpuTime(commandQueue) : std::nullopt;
+    ReportGpuStageTimes();
 
     return sumOpts(lastUpscalerTime, lastRcasTime, lastOutputScalingTime);
+}
+
+void IFeature_Dx12::ReportGpuStageTimes()
+{
+    const std::array<std::optional<double>, 3> values { lastUpscalerTime, lastRcasTime, lastOutputScalingTime };
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        if (!values[i] || !std::isfinite(*values[i]) || *values[i] <= 0.0)
+            continue;
+        auto& stats = _gpuStageStats[i];
+        stats.sum += *values[i];
+        stats.peak = std::max(stats.peak, *values[i]);
+        ++stats.count;
+    }
+
+    const auto now = GetTickCount64();
+    if (_lastGpuStageReportMs == 0)
+    {
+        _lastGpuStageReportMs = now;
+        return;
+    }
+    if (now - _lastGpuStageReportMs < 5000)
+        return;
+
+    const auto mean = [](const GpuStageStats& s) { return s.count ? s.sum / s.count : 0.0; };
+    const auto& u = _gpuStageStats[0];
+    const auto& r = _gpuStageStats[1];
+    const auto& o = _gpuStageStats[2];
+    if (u.count || r.count || o.count)
+    {
+        LOG_INFO("GTXLab GPU stages (ms): upscaler_n={} avg={:.3f} peak={:.3f}; sharpen_n={} avg={:.3f} peak={:.3f}; output_n={} avg={:.3f} peak={:.3f}",
+                 u.count, mean(u), u.peak, r.count, mean(r), r.peak, o.count, mean(o), o.peak);
+    }
+    _gpuStageStats = {};
+    _lastGpuStageReportMs = now;
 }
 
 void IFeature_Dx12::ReadDetailedGpuTimes(void* commandQueueVoid, std::vector<DetailedGpuTime>& detailedGpuTimes)
@@ -772,7 +820,7 @@ void IFeature_Dx12::ReadDetailedGpuTimes(void* commandQueueVoid, std::vector<Det
     if (lastRcasTime)
         detailedGpuTimes.emplace_back(DetailedGpuTime { RCAS->TimedShaderName(), lastRcasTime.value(), true });
 
-    if (lastOutputScalingTime)
+    if (OutputScaler && lastOutputScalingTime)
         detailedGpuTimes.emplace_back(DetailedGpuTime { OutputScaler->Name(), lastOutputScalingTime.value(), true });
 
     if (Magnifier != nullptr)
