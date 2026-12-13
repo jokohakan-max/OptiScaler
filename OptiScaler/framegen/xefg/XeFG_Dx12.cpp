@@ -99,6 +99,8 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
             return false;
         }
 
+        _appliedDebugTag.reset();
+        _appliedDebugOnlyInterpolation.reset();
         LOG_INFO("XeFG context created");
         result = XeFGProxy::SetLoggingCallback()(_swapChainContext, XEFG_SWAPCHAIN_LOGGING_LEVEL_DEBUG, xefgLogCallback,
                                                  nullptr);
@@ -601,6 +603,8 @@ void XeFG_Dx12::Activate()
             _isActive = true;
             _lastDispatchedFrame = 0;
             _generationOff = false;
+            _appliedDebugTag.reset();
+            _appliedDebugOnlyInterpolation.reset();
 
             // FG back on: Dynamic MFG starts its averages over but keeps what it learned
             _dynamic.Restart();
@@ -834,10 +838,25 @@ bool XeFG_Dx12::Dispatch()
         }
     }
 
-    XeFGProxy::EnableDebugFeature()(_swapChainContext, XEFG_SWAPCHAIN_DEBUG_FEATURE_TAG_INTERPOLATED_FRAMES,
-                                    Config::Instance()->FGXeFGDebugView.value_or_default(), nullptr);
-    XeFGProxy::EnableDebugFeature()(_swapChainContext, XEFG_SWAPCHAIN_DEBUG_FEATURE_SHOW_ONLY_INTERPOLATION,
-                                    state.fgOnlyGenerated, nullptr);
+    // Debug options are context state, not frame constants. Only send changes;
+    // retry failures and reapply after context creation or FG activation.
+    if (auto enableDebug = XeFGProxy::EnableDebugFeature(); enableDebug != nullptr)
+    {
+        const bool debugTag = Config::Instance()->FGXeFGDebugView.value_or_default();
+        const bool debugOnly = state.fgOnlyGenerated;
+        if (!_appliedDebugTag.has_value() || _appliedDebugTag.value() != debugTag)
+        {
+            if (enableDebug(_swapChainContext, XEFG_SWAPCHAIN_DEBUG_FEATURE_TAG_INTERPOLATED_FRAMES,
+                            debugTag, nullptr) == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+                _appliedDebugTag = debugTag;
+        }
+        if (!_appliedDebugOnlyInterpolation.has_value() || _appliedDebugOnlyInterpolation.value() != debugOnly)
+        {
+            if (enableDebug(_swapChainContext, XEFG_SWAPCHAIN_DEBUG_FEATURE_SHOW_ONLY_INTERPOLATION,
+                            debugOnly, nullptr) == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+                _appliedDebugOnlyInterpolation = debugOnly;
+        }
+    }
 
     xefg_swapchain_frame_constant_data_t constData = {};
 
@@ -1017,7 +1036,11 @@ void XeFG_Dx12::SetGenerationOff(bool off)
     const auto result = XeFGProxy::SetEnabled()(_swapChainContext, !off);
 
     if (result == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+    {
         _generationOff = off;
+        _appliedDebugTag.reset();
+        _appliedDebugOnlyInterpolation.reset();
+    }
 
     LOG_INFO("Dynamic MFG 1X: frame generation {}, result: {} ({})", off ? "off" : "on", magic_enum::enum_name(result),
              (UINT) result);
