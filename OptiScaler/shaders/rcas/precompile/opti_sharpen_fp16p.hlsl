@@ -777,31 +777,38 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
             uint GIndex : SV_GroupIndex)
 {
     const int2 groupOrigin = int2(Gid.xy) * 16 - BORDER;
+    const int2 p = int2(DTid.xy);
 
-    // Luma tile of the group, borders are clamped (replicated). Luma of an Inf / NaN colour is not finite either,
-    // the finite check below catches it
-    // TILE x TILE texels as horizontal pairs in one pass (TILE is even): TILE * TILE / 2 threads load two neighbours each,
-    // both loads in flight together. A loop over 256 threads needed a second, divergent pass (~6% slower on Dx12)
-    if (GIndex < TILE * TILE / 2)
+    // GTXLab: reuse the centre colour for the output and the luminance tile.
+    // Partial groups still fill the tile with clamped coordinates.
+    float4 source = Source.Load(int3(ClampCoord(p), 0));
+    s_luma[GTid.y + BORDER][GTid.x + BORDER] = TileLuma(source.rgb);
+
+    // Top and bottom halo rows, then the two side strips. No overlapping writes.
+    const uint horizontalHalo = 2 * BORDER * TILE;
+    const uint haloCount = horizontalHalo + 16 * 2 * BORDER;
+    if (GIndex < haloCount)
     {
-        const uint t2 = GIndex * 2;
-        const int2 local = int2(t2 % TILE, t2 / TILE);
-        const int2 q = groupOrigin + local;
-        const float3 c0 = LoadColor(q);
-        const float3 c1 = LoadColor(q + int2(1, 0));
-        s_luma[local.y][local.x] = TileLuma(c0);
-        s_luma[local.y][local.x + 1] = TileLuma(c1);
+        int2 local;
+        if (GIndex < horizontalHalo)
+        {
+            const uint row = GIndex / TILE;
+            local = int2(GIndex % TILE, row < BORDER ? row : row + 16);
+        }
+        else
+        {
+            const uint strip = GIndex - horizontalHalo;
+            const uint column = strip % (2 * BORDER);
+            local = int2(column < BORDER ? column : column + 16, BORDER + strip / (2 * BORDER));
+        }
+        s_luma[local.y][local.x] = TileLuma(LoadColor(groupOrigin + local));
     }
 
     GroupMemoryBarrierWithGroupSync();
 
-    int2 p = int2(DTid.x, DTid.y);
-
-    // Guard against oversized dispatch
+    // All lanes reach the barrier before out-of-bounds lanes return.
     if (p.x >= DisplayWidth || p.y >= DisplayHeight)
         return;
-
-    float4 source = Source.Load(int3(p, 0));
     float3 c = source.rgb;
     float intensity = ComputeAdaptiveSharpness(p);
 
