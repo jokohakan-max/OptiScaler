@@ -8,6 +8,7 @@
 #include "shaders/depth_invert/DI_Dx12.h"
 #include "XeFG_DynamicMFG.h"
 
+#include <wrl/client.h>
 #include <xell.h>
 #include <xell_d3d12.h>
 #include <xefg_swapchain.h>
@@ -30,6 +31,8 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
 
     // GTX lab: sample process-local DXGI memory budget at a low frequency.
     ULONGLONG _lastMemorySampleMs = 0;
+    Microsoft::WRL::ComPtr<IDXGIAdapter3> _memoryBudgetAdapter;
+    LUID _memoryBudgetAdapterLuid {};
     void SampleMemoryBudget();
 
     // GTX lab: aggregate timing observations without logging every frame.
