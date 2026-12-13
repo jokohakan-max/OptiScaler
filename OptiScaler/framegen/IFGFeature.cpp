@@ -14,8 +14,21 @@ UINT64 IFGFeature::StartNewFrame()
 
     if (_lastDispatchedFrame == 0 || (_frameCount - _lastDispatchedFrame) > 2)
     {
-        LOG_WARN("Frame count jumped too much! _frameCount: {}, _lastDispatchedFrame: {}", _frameCount,
-                 _lastDispatchedFrame);
+        // Keep frame-index recovery identical. Avoid flooding the log when FG is off,
+        // and report active discontinuities at most once per second.
+        if (IsGenerating())
+        {
+            const auto now = GetTickCount64();
+            if (_lastFrameJumpWarningMs == 0 || now - _lastFrameJumpWarningMs >= 1000)
+            {
+                LOG_WARN("Frame count jumped too much! _frameCount: {}, _lastDispatchedFrame: {}, suppressed since previous warning: {}",
+                         _frameCount, _lastDispatchedFrame, _suppressedFrameJumpWarnings);
+                _lastFrameJumpWarningMs = now;
+                _suppressedFrameJumpWarnings = 0;
+            }
+            else
+                ++_suppressedFrameJumpWarnings;
+        }
 
         _lastDispatchedFrame = _frameCount - 1;
     }
