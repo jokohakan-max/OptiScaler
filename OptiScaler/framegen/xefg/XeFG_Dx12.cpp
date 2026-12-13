@@ -703,6 +703,12 @@ void XeFG_Dx12::SampleMemoryBudget()
         return;
     _lastMemorySampleMs = now;
 
+    const auto copyReuses = _explicitCopyReuses.exchange(0, std::memory_order_relaxed);
+    const auto copyAllocations = _explicitCopyAllocations.exchange(0, std::memory_order_relaxed);
+    const auto copyFailures = _explicitCopyFailures.exchange(0, std::memory_order_relaxed);
+    LOG_INFO("GTXLab XeFG explicit copies: reused={} allocated={} failed={}", copyReuses, copyAllocations,
+             copyFailures);
+
     // Cache the process-local telemetry adapter; avoid enumerating it in the render path
     // every five seconds. Reacquire on a device change, reset, or failed local query.
     const auto luid = _device->GetAdapterLuid();
@@ -1685,19 +1691,26 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
     {
         LOG_DEBUG("Making a resource copy of: {}", magic_enum::enum_name(type));
 
-        ID3D12Resource* copyOutput = nullptr;
-
-        if (_resourceCopy[fIndex].contains(type))
-            copyOutput = _resourceCopy[fIndex][type];
+        // Keep the owning slot current even if buffer recreation fails. The helper
+        // clears a retired pointer before allocating its replacement.
+        auto& copyOutput = _resourceCopy[fIndex][type];
+        auto* previousCopy = copyOutput;
 
         if (!CopyResource(inputResource->cmdList, inputResource->resource, &copyOutput, inputResource->state))
         {
+            _explicitCopyFailures.fetch_add(1, std::memory_order_relaxed);
             LOG_ERROR("{}, CopyResource error!", magic_enum::enum_name(type));
             return false;
         }
 
-        _resourceCopy[fIndex][type] = copyOutput;
-        _resourceCopy[fIndex][type]->SetName(std::format(L"_resourceCopy[{}][{}]", fIndex, (UINT) type).c_str());
+        // A reused buffer already has its name; avoid formatting and a driver call per copy.
+        if (copyOutput != previousCopy)
+        {
+            _explicitCopyAllocations.fetch_add(1, std::memory_order_relaxed);
+            copyOutput->SetName(std::format(L"_resourceCopy[{}][{}]", fIndex, (UINT) type).c_str());
+        }
+        else
+            _explicitCopyReuses.fetch_add(1, std::memory_order_relaxed);
         fResource->copy = copyOutput;
         fResource->state = D3D12_RESOURCE_STATE_COPY_DEST;
 
