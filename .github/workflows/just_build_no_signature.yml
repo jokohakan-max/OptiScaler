@@ -98,30 +98,13 @@ jobs:
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'
-        $dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter dxc.exe -Recurse -File |
-          Where-Object { $_.Directory.Name -eq 'x64' -and $_.Directory.Parent.Name -match '^\d+\.\d+\.\d+\.\d+      working-directory: ${{env.GITHUB_WORKSPACE}}
-      # Add additional options to the MSBuild command line here (like platform or verbosity level).
-      # See https://docs.microsoft.com/visualstudio/msbuild/msbuild-command-line-reference
-      run: msbuild /m /p:Configuration=${{env.BUILD_CONFIGURATION}} ${{env.SOLUTION_FILE_PATH}} /verbosity:minimal
-      
-    - name: Compress the artifact 
-      run: |
-        $zipName = "${{ steps.get_version.outputs.filename }}.7z"
-        7z a -r ${{ github.workspace }}\$zipName ${{ github.workspace }}\x64\Release\a\*.*
-
-      continue-on-error: false
-        
-    - uses: actions/upload-artifact@v7.0.0
-      with:
-        name: '${{ steps.get_version.outputs.filename }}'
-        path: '${{ github.workspace }}\${{ steps.get_version.outputs.filename }}.7z'
-        archive: false
-        compression-level: 0
-        if-no-files-found: error
- } |
+        $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+        $dxc = Get-ChildItem $sdkBin -Filter dxc.exe -Recurse -File |
+          Where-Object { $_.Directory.Name -eq 'x64' -and $_.Directory.Parent.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
           Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
           Select-Object -First 1
         if (-not $dxc) { throw 'Windows SDK x64 DXC not found' }
+        Write-Host "Using DXC: $($dxc.FullName)"
         $dir = Join-Path $env:GITHUB_WORKSPACE 'OptiScaler\shaders\rcas\precompile'
         foreach ($model in 0,1) {
           $preset = @('natural','crisp')[$model]
@@ -130,8 +113,16 @@ jobs:
           & $dxc.FullName -T cs_6_0 -E CSMain -O3 -D "OPTI_MODEL=$model" -Fo $binary (Join-Path $dir 'opti_sharpen_fp16p.hlsl')
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $binary)) { throw "DXC failed for $preset" }
           $bytes = [System.IO.File]::ReadAllBytes($binary)
-          $header = "#pragma once`ninline static const unsigned char ${symbol}[] = {`n" + (($bytes | ForEach-Object { '0x{0:x2}' -f $_ }) -join ',') + "`n};`n"
-          [System.IO.File]::WriteAllText((Join-Path $dir "opti_sharpen_fp16p_${preset}_Shader.h"), $header)
+          if ($bytes.Length -lt 32) { throw "Invalid shader bytecode for $preset" }
+          $lines = [System.Collections.Generic.List[string]]::new()
+          $lines.Add('#pragma once')
+          $lines.Add("inline static const unsigned char " + $symbol + "[] = {")
+          for ($i = 0; $i -lt $bytes.Length; $i += 16) {
+            $last = [Math]::Min($i + 15, $bytes.Length - 1)
+            $lines.Add('    ' + (($bytes[$i..$last] | ForEach-Object { '0x{0:x2}' -f $_ }) -join ', ') + ',')
+          }
+          $lines.Add('};')
+          [System.IO.File]::WriteAllLines((Join-Path $dir "opti_sharpen_fp16p_${preset}_Shader.h"), $lines)
           Write-Host "Compiled $symbol ($($bytes.Length) bytes)"
         }
 
