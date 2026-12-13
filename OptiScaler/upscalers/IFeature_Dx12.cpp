@@ -2,6 +2,9 @@
 
 #include <functional>
 #include <vector>
+#include <array>
+#include <span>
+#include <utility>
 
 #include "IFeature_Dx12.h"
 #include "State.h"
@@ -436,11 +439,15 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     const Subrect outputRect = GetSubrect(SubrectSlot::Output);
 
     // Order is important as that's the order of shader dispatch
-    std::vector<ShaderPass> pipeline;
+    // At most five passes: scaling, sharpening, magnifier, subrect placement and padding crop.
+    // Keep pass storage on the stack rather than growing a heap vector on every evaluation.
+    std::array<ShaderPass, 5> pipelineStorage {};
+    size_t passCount = 0;
+    auto addPass = [&](ShaderPass pass) { pipelineStorage[passCount++] = std::move(pass); };
 
     if (useOutputScaling)
     {
-        pipeline.push_back(
+        addPass(
             { // Setup
               [&](ID3D12Resource* nextOutput) -> ID3D12Resource*
               {
@@ -472,7 +479,7 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     _actualSharpness.reset();
     if (useRcas)
     {
-        pipeline.push_back(
+        addPass(
             { // Setup
               [&](ID3D12Resource* nextOutput) -> ID3D12Resource*
               {
@@ -554,7 +561,7 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
 
     if (Magnifier != nullptr && Magnifier->ShouldRun())
     {
-        pipeline.push_back(
+        addPass(
             { // Setup
               [&](ID3D12Resource* nextOutput) -> ID3D12Resource*
               {
@@ -584,13 +591,13 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
 
     bool placeOutput = false;
 
-    if (paramOutput && PlacesOutput(outputRect, !pipeline.empty()) &&
+    if (paramOutput && PlacesOutput(outputRect, passCount != 0) &&
         CheckSubrect(SubrectSlot::Output, outputRect, paramOutput))
     {
         // By value, the lambdas run after this scope
         RC_Dx12* copy = SubrectCopy[(size_t) SubrectSlot::Output].get();
 
-        pipeline.push_back({ // Setup
+        addPass({ // Setup
                              [&, copy](ID3D12Resource* nextOutput) -> ID3D12Resource*
                              {
                                  // Exact, output scaling and RCAS size their work by it
@@ -620,7 +627,7 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
         // By value, the lambdas run after this scope. PadInputs checked it's ready.
         RC_Dx12* copy = PadCopy[PadOutput].get();
 
-        pipeline.push_back({ // Setup
+        addPass({ // Setup
                              [&, copy](ID3D12Resource* nextOutput) -> ID3D12Resource*
                              {
                                  // Exact, output scaling and RCAS size their work by it
@@ -642,6 +649,8 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
                                                        padUpscaleHeight);
                              } });
     }
+
+    std::span<ShaderPass> pipeline(pipelineStorage.data(), passCount);
 
     // RCAS setup and DLSS zero the game's sharpness, restored after EvaluateInternal
     float originalSharpness = 0.0f;
