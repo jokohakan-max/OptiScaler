@@ -11,6 +11,7 @@
 #include <magic_enum.hpp>
 
 #include <DirectXMath.h>
+#include <cmath>
 
 using namespace DirectX;
 
@@ -102,6 +103,9 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
         _appliedDebugTag.reset();
         _appliedDebugOnlyInterpolation.reset();
         _lastMemorySampleMs = 0;
+        _lastTimingReportMs = 0;
+        _timingSamples = _timingFallbacks = _invalidGameTimes = _invalidOptiTimes = 0;
+        _gameTimeSum = _optiTimeSum = _gameTimeMax = _optiTimeMax = 0.0;
         LOG_INFO("XeFG context created");
         result = XeFGProxy::SetLoggingCallback()(_swapChainContext, XEFG_SWAPCHAIN_LOGGING_LEVEL_DEBUG, xefgLogCallback,
                                                  nullptr);
@@ -726,6 +730,43 @@ void XeFG_Dx12::SampleMemoryBudget()
                  nonLocal.Budget / MiB);
 }
 
+void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs, int source, bool fallback)
+{
+    const auto now = GetTickCount64();
+    if (_lastTimingReportMs == 0)
+        _lastTimingReportMs = now;
+    ++_timingSamples;
+    if (fallback)
+        ++_timingFallbacks;
+
+    if (std::isfinite(gameMs) && gameMs > 0.0)
+    {
+        _gameTimeSum += gameMs;
+        _gameTimeMax = std::max(_gameTimeMax, gameMs);
+    }
+    else
+        ++_invalidGameTimes;
+    if (std::isfinite(optiMs) && optiMs > 0.0)
+    {
+        _optiTimeSum += optiMs;
+        _optiTimeMax = std::max(_optiTimeMax, optiMs);
+    }
+    else
+        ++_invalidOptiTimes;
+
+    if (now - _lastTimingReportMs < 5000)
+        return;
+    const auto gameCount = _timingSamples - _invalidGameTimes;
+    const auto optiCount = _timingSamples - _invalidOptiTimes;
+    LOG_INFO("GTXLab Timing: samples={} source={} game_avg={:.2f} game_max={:.2f} opti_avg={:.2f} opti_max={:.2f} selected={:.2f} invalid_game={} invalid_opti={} fallbacks={}",
+             _timingSamples, source, gameCount ? _gameTimeSum / gameCount : 0.0, _gameTimeMax,
+             optiCount ? _optiTimeSum / optiCount : 0.0, _optiTimeMax, selectedMs,
+             _invalidGameTimes, _invalidOptiTimes, _timingFallbacks);
+    _lastTimingReportMs = now;
+    _timingSamples = _timingFallbacks = _invalidGameTimes = _invalidOptiTimes = 0;
+    _gameTimeSum = _optiTimeSum = _gameTimeMax = _optiTimeMax = 0.0;
+}
+
 bool XeFG_Dx12::Dispatch()
 {
     LOG_FUNC();
@@ -959,7 +1000,8 @@ bool XeFG_Dx12::Dispatch()
     else
         constData.resetHistory = false;
 
-    switch (Config::Instance()->FTInput.value_or_default())
+    const auto timingSource = Config::Instance()->FTInput.value_or_default();
+    switch (timingSource)
     {
     case FrameTimeSource::Input:
         constData.frameRenderTime = (float) _ftDelta[fIndex];
@@ -973,6 +1015,23 @@ bool XeFG_Dx12::Dispatch()
         constData.frameRenderTime = 0.0f;
         break;
     }
+
+    // Never smooth or clamp a legitimate frame duration. Preserve explicit Zero mode.
+    // On invalid selected timing, prefer the other available positive finite source.
+    bool timingFallback = false;
+    if (timingSource != FrameTimeSource::Zero &&
+        (!std::isfinite(constData.frameRenderTime) || constData.frameRenderTime <= 0.0f))
+    {
+        const float alternative = timingSource == FrameTimeSource::Input ?
+            static_cast<float>(state.lastFGFrameTime) : static_cast<float>(_ftDelta[fIndex]);
+        if (std::isfinite(alternative) && alternative > 0.0f)
+        {
+            constData.frameRenderTime = alternative;
+            timingFallback = true;
+        }
+    }
+    ReportFrameTiming(_ftDelta[fIndex], state.lastFGFrameTime, constData.frameRenderTime,
+                      static_cast<int>(timingSource), timingFallback);
 
     LOG_DEBUG("Reset: {}, Opti FT: {}, Source FT: {}, Set FT: {}, Opti Id: {}, Reflex Id: {}", _reset[fIndex],
               constData.frameRenderTime, _ftDelta[fIndex], constData.frameRenderTime, _frameCount,
