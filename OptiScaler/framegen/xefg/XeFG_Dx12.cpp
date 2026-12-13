@@ -1044,6 +1044,18 @@ bool XeFG_Dx12::Dispatch()
             timingFallback = true;
         }
     }
+    // GTXLab V0.4C: do not interpolate across a major timing discontinuity.
+    // Keep the measured time intact, respect the user's explicit reset override,
+    // and leave normal frame generation and interpolation count unchanged.
+    constexpr float longFrameGapMs = 250.0f;
+    if (timingSource != FrameTimeSource::Zero && !Config::Instance()->FGSkipReset.value_or_default() &&
+        !constData.resetHistory && std::isfinite(constData.frameRenderTime) &&
+        constData.frameRenderTime >= longFrameGapMs)
+    {
+        constData.resetHistory = true;
+        LOG_INFO("GTXLab: XeFG history reset after long frame gap ({:.2f} ms)", constData.frameRenderTime);
+    }
+
     ReportFrameTiming(_ftDelta[fIndex], state.lastFGFrameTime, constData.frameRenderTime,
                       static_cast<int>(timingSource), timingFallback);
 
