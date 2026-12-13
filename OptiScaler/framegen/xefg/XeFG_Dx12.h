@@ -28,6 +28,10 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     std::optional<bool> _appliedDebugTag;
     std::optional<bool> _appliedDebugOnlyInterpolation;
 
+    // GTX lab: sample process-local DXGI memory budget at a low frequency.
+    ULONGLONG _lastMemorySampleMs = 0;
+    void SampleMemoryBudget();
+
     // Dynamic MFG
     XeFG_DynamicMFG _dynamic;
     void SetGenerationOff(bool off); // Dynamic MFG 1X
