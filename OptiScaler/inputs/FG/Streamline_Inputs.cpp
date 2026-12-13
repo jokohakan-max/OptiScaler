@@ -403,7 +403,9 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
     auto d3dRes = (ID3D12Resource*) tag.resource->native;
     D3D12_RESOURCE_DESC desc {};
 
-    if (!isVulkan)
+    // Streamline provides both dimensions when the extent is valid.
+    // Avoid a redundant D3D12 resource query on that path.
+    if (!isVulkan && !tag.extent)
         desc = d3dRes->GetDesc();
 
     uint64_t width = tag.extent ? tag.extent.width : (isVulkan ? tag.resource->width : desc.Width);
