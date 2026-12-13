@@ -8,6 +8,7 @@
 #include "shaders/depth_invert/DI_Dx12.h"
 #include "XeFG_DynamicMFG.h"
 
+#include <atomic>
 #include <wrl/client.h>
 #include <xell.h>
 #include <xell_d3d12.h>
@@ -34,6 +35,11 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     Microsoft::WRL::ComPtr<IDXGIAdapter3> _memoryBudgetAdapter;
     LUID _memoryBudgetAdapterLuid {};
     void SampleMemoryBudget();
+
+    // Explicit XeFG copies only; the SDK's internal copies are not visible here.
+    std::atomic<unsigned> _explicitCopyReuses { 0 };
+    std::atomic<unsigned> _explicitCopyAllocations { 0 };
+    std::atomic<unsigned> _explicitCopyFailures { 0 };
 
     // GTX lab: aggregate timing observations without logging every frame.
     ULONGLONG _lastTimingReportMs = 0;
