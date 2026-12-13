@@ -32,6 +32,14 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     ULONGLONG _lastMemorySampleMs = 0;
     void SampleMemoryBudget();
 
+    // GTX lab: aggregate timing observations without logging every frame.
+    ULONGLONG _lastTimingReportMs = 0;
+    unsigned _timingSamples = 0, _timingFallbacks = 0;
+    unsigned _invalidGameTimes = 0, _invalidOptiTimes = 0;
+    double _gameTimeSum = 0.0, _optiTimeSum = 0.0;
+    double _gameTimeMax = 0.0, _optiTimeMax = 0.0;
+    void ReportFrameTiming(double gameMs, double optiMs, float selectedMs, int source, bool fallback);
+
     // Dynamic MFG
     XeFG_DynamicMFG _dynamic;
     void SetGenerationOff(bool off); // Dynamic MFG 1X
