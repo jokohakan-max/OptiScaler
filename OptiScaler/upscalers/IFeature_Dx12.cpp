@@ -31,7 +31,7 @@ void IFeature_Dx12::ForwardBarrier(ID3D12GraphicsCommandList* InCommandList, ID3
                                    D3D12_RESOURCE_STATES InBeforeState, D3D12_RESOURCE_STATES InAfterState)
 {
     // Backends get our padded copies in place of the game's inputs, they track their own state
-    if (IsPadBuffer(InResource))
+    if (InBeforeState == InAfterState || IsPadBuffer(InResource))
         return;
 
     ResourceBarrier(InCommandList, InResource, InBeforeState, InAfterState);
@@ -533,21 +533,25 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
                   InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_X, &rcasConstants.MvScaleX);
                   InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &rcasConstants.MvScaleY);
 
-                  float nearPlane = 0.0f;
-                  float farPlane = 0.0f;
-
-                  // We need camera near and far for DLSSD
-                  // We passthrough those values from the DLSSG params onto the upscaler's params
-                  if (InParameters->Get("DLSSG.CameraNear", &nearPlane) == NVSDK_NGX_Result_Success &&
-                      InParameters->Get("DLSSG.CameraFar", &farPlane) == NVSDK_NGX_Result_Success)
+                  // GTXLab: only depth-aware sharpening consumes camera planes and depth.
+                  const auto shader = Config::Instance()->SharpnessShader.value_or_default();
+                  const bool needsDepth =
+                      shader == SharpenShader::DepthAwareDAS || shader == SharpenShader::DepthAware;
+                  if (needsDepth)
                   {
-                      rcasConstants.CameraNear = nearPlane;
-                      rcasConstants.CameraFar = farPlane;
-                  }
-                  else
-                  {
-                      rcasConstants.CameraNear = Config::Instance()->FsrCameraNear.value_or_default();
-                      rcasConstants.CameraFar = Config::Instance()->FsrCameraFar.value_or_default();
+                      float nearPlane = 0.0f;
+                      float farPlane = 0.0f;
+                      if (InParameters->Get("DLSSG.CameraNear", &nearPlane) == NVSDK_NGX_Result_Success &&
+                          InParameters->Get("DLSSG.CameraFar", &farPlane) == NVSDK_NGX_Result_Success)
+                      {
+                          rcasConstants.CameraNear = nearPlane;
+                          rcasConstants.CameraFar = farPlane;
+                      }
+                      else
+                      {
+                          rcasConstants.CameraNear = Config::Instance()->FsrCameraNear.value_or_default();
+                          rcasConstants.CameraFar = Config::Instance()->FsrCameraFar.value_or_default();
+                      }
                   }
 
                   // RCAS works on the view at (0, 0), reuse the backend's copies or crop for native subrect backends
@@ -557,8 +561,9 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
                       return copied != nullptr ? copied : SubrectInput(InCommandList, resource, slot);
                   };
 
+                  auto depth = needsDepth ? viewInput(SubrectSlot::Depth, paramDepth) : nullptr;
                   if (!RCAS->Dispatch(InCommandList, input, viewInput(SubrectSlot::MV, paramMotion), rcasConstants,
-                                      output, viewInput(SubrectSlot::Depth, paramDepth)))
+                                      output, depth))
                   {
                       Config::Instance()->RcasEnabled.set_volatile_value(false);
                       return false;
