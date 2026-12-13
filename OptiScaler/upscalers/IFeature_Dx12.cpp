@@ -336,7 +336,9 @@ bool IFeature_Dx12::Init(ID3D12Device* InDevice, ID3D12GraphicsCommandList* InCo
         // DLSS/DLSSD take the bias mask as is
         if (GetUpscalerType() != Upscaler::DLSS && GetUpscalerType() != Upscaler::DLSSD)
             Bias = std::make_unique<Bias_Dx12>("Bias", InDevice);
-        Magnifier = std::make_unique<Magnifier_Dx12>("Magnifier", InDevice);
+        // Avoid allocating GPU descriptors and pipeline state for an unused diagnostic feature.
+        if (Config::Instance()->MagnifierEnabled.value_or_default())
+            Magnifier = std::make_unique<Magnifier_Dx12>("Magnifier", InDevice);
 
         UpscalerTime = std::make_unique<GpuTime_Dx12>(InDevice);
     }
@@ -546,7 +548,11 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
               } });
     }
 
-    if (Magnifier->ShouldRun())
+    // Create on demand if the user enables the magnifier after initialization.
+    if (Magnifier == nullptr && Config::Instance()->MagnifierEnabled.value_or_default())
+        Magnifier = std::make_unique<Magnifier_Dx12>("Magnifier", Device);
+
+    if (Magnifier != nullptr && Magnifier->ShouldRun())
     {
         pipeline.push_back(
             { // Setup
@@ -760,10 +766,13 @@ void IFeature_Dx12::ReadDetailedGpuTimes(void* commandQueueVoid, std::vector<Det
     if (lastOutputScalingTime)
         detailedGpuTimes.emplace_back(DetailedGpuTime { OutputScaler->Name(), lastOutputScalingTime.value(), true });
 
-    auto magnifierTime = Magnifier->ReadGpuTime(commandQueue);
+    if (Magnifier != nullptr)
+    {
+        auto magnifierTime = Magnifier->ReadGpuTime(commandQueue);
 
-    if (magnifierTime)
-        detailedGpuTimes.emplace_back(DetailedGpuTime { Magnifier->Name(), magnifierTime.value(), false });
+        if (magnifierTime)
+            detailedGpuTimes.emplace_back(DetailedGpuTime { Magnifier->Name(), magnifierTime.value(), false });
+    }
 }
 
 IFeature_Dx12::IFeature_Dx12(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters) {}
