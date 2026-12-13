@@ -7,10 +7,13 @@ name: Build (No Signing)
 
 on:
   workflow_dispatch:
-#  push:
-#    branches: [ "master" ]
-#  pull_request:
-#    branches: [ "master" ]
+  push:
+    branches:
+      - "gtx-performance-v*"
+
+concurrency:
+  group: gtx-build-${{ github.ref }}
+  cancel-in-progress: true
     
 env:
   # Path to the solution file relative to the root of the project.
