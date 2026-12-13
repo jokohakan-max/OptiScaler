@@ -25,6 +25,8 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     bool _infiniteDepth = false;
     std::optional<bool> _haveHudless = std::nullopt;
     bool _uiComposition = false;
+    std::optional<bool> _appliedDebugTag;
+    std::optional<bool> _appliedDebugOnlyInterpolation;
 
     // Dynamic MFG
     XeFG_DynamicMFG _dynamic;
