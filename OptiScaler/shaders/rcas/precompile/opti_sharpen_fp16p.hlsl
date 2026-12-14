@@ -847,17 +847,8 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
 #endif
 
 #if OPTI_FULL
-    // The rest of the 5x5 (25-tap models), row major: D0 = row -2, D1 = the outer pixels of rows -1 / +1, D2 = row +2
     const bool fullMean = (OPTI_MODEL_SEL == 1) ? kFullMean1 : kFullMean0;
     const bool fullBounds = (OPTI_MODEL_SEL == 1) ? kFullBounds1 : kFullBounds0;
-    float4 tapsD0 = float4(s_luma[s.y - 2][s.x - 2], s_luma[s.y - 2][s.x - 1], s_luma[s.y - 2][s.x + 1], s_luma[s.y - 2][s.x + 2]);
-    float4 tapsD1 = float4(s_luma[s.y - 1][s.x - 2], s_luma[s.y - 1][s.x + 2], s_luma[s.y + 1][s.x - 2], s_luma[s.y + 1][s.x + 2]);
-    float4 tapsD2 = float4(s_luma[s.y + 2][s.x - 2], s_luma[s.y + 2][s.x - 1], s_luma[s.y + 2][s.x + 1], s_luma[s.y + 2][s.x + 2]);
-
-    const float4 lo4 = min(min(tapsD0, tapsD1), tapsD2);
-    const float fullMin = min(min(lo4.x, lo4.y), min(lo4.z, lo4.w));
-    if (fullMean || fullBounds)
-        finite = finite && TapOk(fullMin);
 #endif
 
     // Negative luma (wide gamut / scRGB) was clamped to 0 at the tile load (TileLuma)
@@ -897,7 +888,43 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
         mean = (sum + (tapsW.x + tapsW.y + tapsW.z + tapsW.w)) / 13.0;
 #endif
 
+#if OPTI_FULL && OPTI_WIDE
+    // GTXLab: the outer 12 nonnegative lumas can only raise the 25-tap sum.
+    // If the 13-tap range is already flat against a conservative lower bound
+    // on that mean, the original shader must also pass the pixel through.
+    // Invalid outer taps also pass through. Keep debug views and other models
+    // on the original full path; leave a margin for floating-point rounding.
+    if (ViewMode == 0 && wideMean && wideBounds && fullMean && !fullBounds)
+    {
+        const float lowerMean = max((sum + (tapsW.x + tapsW.y + tapsW.z + tapsW.w)) / 25.0, kEps);
+        [branch]
+        if (mx - mn < (kFlatT * 0.95) * lowerMean)
+        {
+            WritePassthrough(p, c, source.a, intensity);
+            return;
+        }
+    }
+#endif
+
 #if OPTI_FULL
+    // Load the remaining 12 taps only after the conservative flat test.
+    float4 tapsD0 = float4(s_luma[s.y - 2][s.x - 2], s_luma[s.y - 2][s.x - 1], s_luma[s.y - 2][s.x + 1], s_luma[s.y - 2][s.x + 2]);
+    float4 tapsD1 = float4(s_luma[s.y - 1][s.x - 2], s_luma[s.y - 1][s.x + 2], s_luma[s.y + 1][s.x - 2], s_luma[s.y + 1][s.x + 2]);
+    float4 tapsD2 = float4(s_luma[s.y + 2][s.x - 2], s_luma[s.y + 2][s.x - 1], s_luma[s.y + 2][s.x + 1], s_luma[s.y + 2][s.x + 2]);
+
+    const float4 lo4 = min(min(tapsD0, tapsD1), tapsD2);
+    const float fullMin = min(min(lo4.x, lo4.y), min(lo4.z, lo4.w));
+    if (fullMean || fullBounds)
+        finite = finite && TapOk(fullMin);
+#endif
+
+#if OPTI_FULL
+    // Outer taps must still be valid on the original full path.
+    if (!finite)
+    {
+        WritePassthrough(p, c, source.a, intensity);
+        return;
+    }
 
     if (fullBounds)
     {
