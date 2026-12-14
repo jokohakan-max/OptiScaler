@@ -664,7 +664,14 @@ float RunNet(float4 d0, float4 d1, float4 d2, float4 d3, float4 d4, float4 d5)
 #define TILE 18
 #endif
 #define BORDER ((TILE - 16) / 2)
+// GTXLab: for a 16x16 group on a 32-bank GPU, a warp spans two rows.
+// Pitch 48 (16 modulo 32) maps those rows to disjoint bank sets for
+// each neighborhood tap. Logical tile coordinates and values are unchanged.
+#if defined(VK_MODE)
 groupshared float s_luma[TILE][TILE];
+#else
+groupshared float s_luma[TILE][48];
+#endif
 
 float GetLuma(float3 rgb)
 {
