@@ -287,14 +287,18 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                     params.transparencyAndComposition =
                         ffxApiGetResourceDX12(paramReactiveMask2, FFX_API_RESOURCE_STATE_COMPUTE_READ);
 
-                if (Config::Instance()->DlssReactiveMaskBias.value_or_default() > 0.0f && Bias->IsInit() &&
+                const float biasStrength = Config::Instance()->DlssReactiveMaskBias.value_or_default();
+                if (biasStrength > 0.0f && Bias == nullptr)
+                    Bias = std::make_unique<Bias_Dx12>("Bias", Device);
+
+                if (biasStrength > 0.0f && Bias != nullptr && Bias->IsInit() &&
                     Bias->CreateBufferResource(Device, paramReactiveMask2, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) &&
                     Bias->CanRender())
                 {
                     Bias->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
                     if (Bias->Dispatch(InCommandList, paramReactiveMask2,
-                                       Config::Instance()->DlssReactiveMaskBias.value_or_default(), Bias->Buffer()))
+                                       biasStrength, Bias->Buffer()))
                     {
                         Bias->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
                         params.reactive = ffxApiGetResourceDX12(Bias->Buffer(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
@@ -303,8 +307,8 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                 else
                 {
                     LOG_DEBUG("Skipping reactive mask, Bias: {0}, Bias Init: {1}, Bias CanRender: {2}",
-                              Config::Instance()->DlssReactiveMaskBias.value_or_default(), Bias->IsInit(),
-                              Bias->CanRender());
+                              biasStrength, Bias != nullptr && Bias->IsInit(),
+                              Bias != nullptr && Bias->CanRender());
                 }
             }
         }
