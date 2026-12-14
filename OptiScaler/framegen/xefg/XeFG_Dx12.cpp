@@ -102,6 +102,7 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
 
         _appliedDebugTag.reset();
         _appliedDebugOnlyInterpolation.reset();
+        _resetAfterMissingInputs = false;
         _lastMemorySampleMs = 0;
         _memoryBudgetAdapter.Reset();
         _memoryBudgetAdapterLuid = {};
@@ -844,6 +845,7 @@ bool XeFG_Dx12::Dispatch()
     if (depthReady == ready.end() || !depthReady->second ||
         velocityReady == ready.end() || !velocityReady->second)
     {
+        _resetAfterMissingInputs = true;
         LOG_WARN("Depth or Velocity is not ready, skipping");
         return false;
     }
@@ -1091,6 +1093,14 @@ bool XeFG_Dx12::Dispatch()
             timingFallback = true;
         }
     }
+    // GTXLab: a skipped dispatch already advanced the frame ID. Do not
+    // interpolate across that missing input frame. Never reuse stale vectors.
+    if (_resetAfterMissingInputs && !Config::Instance()->FGSkipReset.value_or_default())
+    {
+        constData.resetHistory = true;
+        LOG_INFO("GTXLab: XeFG history reset after missing depth or motion vectors");
+    }
+
     // GTXLab V0.4C: do not interpolate across a major timing discontinuity.
     // Keep the measured time intact, respect the user's explicit reset override,
     // and leave normal frame generation and interpolation count unchanged.
@@ -1185,6 +1195,9 @@ bool XeFG_Dx12::Dispatch()
             Deactivate();
         }
     }
+
+    if (result == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+        _resetAfterMissingInputs = false;
 
     LOG_DEBUG("Result: Ok");
 
