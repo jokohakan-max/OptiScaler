@@ -20,6 +20,17 @@ class FrameDescriptorHeap
 
     // Own constants per heap, the GPU can still read the previous ones
     ID3D12Resource* constantBuffer = nullptr;
+    UINT64 constantBufferSize = 0;
+    UINT8* mappedConstants = nullptr;
+
+    void ReleaseConstantBuffer()
+    {
+        if (constantBuffer != nullptr && mappedConstants != nullptr)
+            constantBuffer->Unmap(0, nullptr);
+        mappedConstants = nullptr;
+        constantBufferSize = 0;
+        DeferredRelease::Release(constantBuffer);
+    }
 
     static inline CD3DX12_CPU_DESCRIPTOR_HANDLE getEmpty()
     {
@@ -117,10 +128,10 @@ class FrameDescriptorHeap
 
     ID3D12Resource* GetConstantBuffer(ID3D12Device* device, UINT64 size)
     {
-        if (constantBuffer != nullptr && constantBuffer->GetDesc().Width >= size)
+        if (constantBuffer != nullptr && constantBufferSize >= size)
             return constantBuffer;
 
-        DeferredRelease::Release(constantBuffer);
+        ReleaseConstantBuffer();
 
         auto desc = CD3DX12_RESOURCE_DESC::Buffer(size);
         auto heapProps = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
@@ -132,7 +143,37 @@ class FrameDescriptorHeap
             constantBuffer = nullptr;
         }
 
+        if (constantBuffer != nullptr)
+            constantBufferSize = size;
+
         return constantBuffer;
+    }
+
+    // GTXLab: upload resources permit persistent CPU mapping. Keep each
+    // frame heap's existing separate allocation and retirement behavior.
+    ID3D12Resource* GetMappedConstantBuffer(ID3D12Device* device, UINT64 size, UINT8** data)
+    {
+        *data = nullptr;
+        auto* buffer = GetConstantBuffer(device, size);
+        if (buffer == nullptr)
+            return nullptr;
+
+        if (mappedConstants == nullptr)
+        {
+            CD3DX12_RANGE readRange(0, 0);
+            UINT8* mapped = nullptr;
+            const auto result = buffer->Map(0, &readRange, reinterpret_cast<void**>(&mapped));
+            if (FAILED(result))
+            {
+                if (result == DXGI_ERROR_DEVICE_REMOVED && device != nullptr)
+                    Util::GetDeviceRemovedReason(device);
+                return nullptr;
+            }
+            mappedConstants = mapped;
+        }
+
+        *data = mappedConstants;
+        return buffer;
     }
 
     ID3D12DescriptorHeap* GetHeapCSU() { return heapCSU; }
@@ -143,7 +184,7 @@ class FrameDescriptorHeap
         // Command lists in flight can still reference these
         DeferredRelease::Release(heapCSU);
         DeferredRelease::Release(heapRtv);
-        DeferredRelease::Release(constantBuffer);
+        ReleaseConstantBuffer();
     }
 
     ~FrameDescriptorHeap() { ReleaseHeaps(); }
@@ -187,10 +228,19 @@ bool CreateConstantsBuffer(ID3D12Device* device, FrameDescriptorHeap& heap, cons
                            D3D12_CPU_DESCRIPTOR_HANDLE destDescriptor)
 {
     constexpr UINT alignTo = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT - 1;
-    auto constantBuffer = heap.GetConstantBuffer(device, (sizeof(constants) + alignTo) & ~alignTo);
+    constexpr UINT alignedSize = (sizeof(T) + alignTo) & ~alignTo;
+    UINT8* mapped = nullptr;
+    auto* constantBuffer = heap.GetMappedConstantBuffer(device, alignedSize, &mapped);
 
-    if (constantBuffer == nullptr)
+    if (constantBuffer == nullptr || mapped == nullptr)
         return false;
 
-    return CreateConstantsBuffer(device, constantBuffer, constants, destDescriptor);
+    memcpy(mapped, &constants, sizeof(constants));
+
+    // Descriptor creation stays unchanged; only the upload mapping is reused.
+    D3D12_CONSTANT_BUFFER_VIEW_DESC cbvDesc = {};
+    cbvDesc.BufferLocation = constantBuffer->GetGPUVirtualAddress();
+    cbvDesc.SizeInBytes = alignedSize;
+    device->CreateConstantBufferView(&cbvDesc, destDescriptor);
+    return true;
 }
