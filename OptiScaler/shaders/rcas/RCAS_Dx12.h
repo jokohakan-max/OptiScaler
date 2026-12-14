@@ -18,6 +18,9 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
 
     ID3D12PipelineState* _pipelineStateDA = nullptr;
     ID3D12PipelineState* _pipelineStateDASDA = nullptr;
+    bool _depthPipelineFailed = false;
+    bool _depthDasPipelineFailed = false;
+    bool EnsureDepthPipeline(SharpenShader shader);
 
     // BaBa Neural and OptiSharpen are created when they are first used, OptiSharpen one per variant
     ID3D12PipelineState* _pipelineStateBaba = nullptr;
