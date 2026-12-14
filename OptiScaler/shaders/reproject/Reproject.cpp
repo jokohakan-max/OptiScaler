@@ -4,6 +4,26 @@
 #include "Reproject.h"
 
 #include <numbers>
+#include <algorithm>
+#include <cstdint>
+
+namespace
+{
+// GTXLab FrameWarp v0.1A: bound the two ping-pong direction cubemaps on
+// low-VRAM cards. Keep the original late-latch, HUD masking and cache logic.
+// This experimental branch applies the policy to reprojection only.
+constexpr uint32_t GTXLabCacheSize(uint32_t screenHeight)
+{
+    const auto halfHeight = std::min(screenHeight / 2u, 512u);
+    return std::clamp((halfHeight + 15u) & ~15u, 256u, 512u);
+}
+
+static_assert(GTXLabCacheSize(0) == 256);
+static_assert(GTXLabCacheSize(720) == 368);
+static_assert(GTXLabCacheSize(1080) == 512);
+static_assert(GTXLabCacheSize(1440) == 512);
+static_assert(GTXLabCacheSize(2160) == 512);
+}
 
 using namespace DirectX;
 
@@ -200,8 +220,8 @@ void Reproject::FilloutStruct(FilloutData data, ReprojectionParams& params)
     // Direction cache, starts over after a bypass as it would only hold the 3rd person character
     params.CacheEnabled = (Config::Instance()->ReprojectionDirectionCache.value_or_default() && !_bypass) ? 1 : 0;
 
-    // About half of the screen pixel density at usual FOVs, not tied to the FOV so that zooming doesn't reset it
-    params.CacheSize = std::clamp((static_cast<uint32_t>(data.screenHeight * 0.7f) + 15u) & ~15u, 256u, 1024u);
+    // GTXLab: lower cache resolution reduces allocation and cache-update work; the displayed image is unchanged in size.
+    params.CacheSize = GTXLabCacheSize(data.screenHeight);
     params.InvCacheSize = 1.0f / params.CacheSize;
     params.CacheDecay = 1.0f / 60.0f; // TODO: configurable
     params.CacheMaxDistance = 60000.0f;
