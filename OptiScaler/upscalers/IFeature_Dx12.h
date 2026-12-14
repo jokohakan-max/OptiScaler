@@ -1,5 +1,7 @@
 #pragma once
 #include <d3d12.h>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
 #include "IFeature.h"
 
 #include "SysUtils.h"
@@ -42,6 +44,12 @@ class IFeature_Dx12 : public virtual IFeature
     std::array<GpuStageStats, 3> _gpuStageStats {};
     ULONGLONG _lastGpuStageReportMs = 0;
     void ReportGpuStageTimes();
+
+    // Independent process memory diagnostics, including when no FG swapchain is in use.
+    Microsoft::WRL::ComPtr<IDXGIAdapter3> _gtxMemoryAdapter;
+    LUID _gtxMemoryLuid {};
+    ULONGLONG _gtxMemorySampleMs = 0;
+    void SampleUpscalerMemory(const char* phase, bool force = false);
 
     // PadToMaxUpscaleSize quirk, the inputs padded to the max upscale size's render size and the output crop
     enum PadSlot : uint8_t
