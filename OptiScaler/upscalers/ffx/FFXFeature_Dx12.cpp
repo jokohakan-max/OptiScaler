@@ -538,7 +538,9 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
 
     _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
-    if (!_colorClamp->Dispatch(InCommandList, InColor))
+    // GTXLab: EvaluateInternal is already covered by UpscalerTime. Avoid
+    // a nested timestamp pair and resolve that has no separate reader here.
+    if (!_colorClamp->Dispatch(InCommandList, InColor, false))
         return InColor;
 
     _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
