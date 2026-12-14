@@ -209,6 +209,11 @@ bool Config::Reload(std::filesystem::path iniPath)
         }
 
         {
+            FGXeFGMaxInterpolationCount.set_from_config(readInt("XeFG", "MaxInterpolationCount"));
+            if (FGXeFGMaxInterpolationCount.has_value() &&
+                (FGXeFGMaxInterpolationCount.value() < 0 || FGXeFGMaxInterpolationCount.value() > 5))
+                FGXeFGMaxInterpolationCount.reset();
+
             FGXeFGInterpolationCount.set_from_config(readInt("XeFG", "InterpolationCount"));
             if (FGXeFGInterpolationCount.has_value() && FGXeFGInterpolationCount.value() < 1)
                 FGXeFGInterpolationCount.reset();
@@ -1486,6 +1491,8 @@ bool Config::SaveIni()
 
     // XeFG output
     {
+        ini.SetValue("XeFG", "MaxInterpolationCount",
+                     GetIntValue(Instance()->FGXeFGMaxInterpolationCount.value_for_config()).c_str());
         ini.SetValue("XeFG", "InterpolationCount",
                      GetIntValue(Instance()->FGXeFGInterpolationCount.value_for_config()).c_str());
         ini.SetValue("XeFG", "DynamicMFG", GetBoolValue(Instance()->FGXeFGDynamicMFG.value_for_config()).c_str());
