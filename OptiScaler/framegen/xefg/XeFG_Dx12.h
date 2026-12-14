@@ -25,6 +25,8 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     uint32_t _width = 0;
     uint32_t _height = 0;
     bool _infiniteDepth = false;
+    // A missing input consumes a dispatch ID; reset on the next complete frame.
+    bool _resetAfterMissingInputs = false;
     std::optional<bool> _haveHudless = std::nullopt;
     bool _uiComposition = false;
     std::optional<bool> _appliedDebugTag;
