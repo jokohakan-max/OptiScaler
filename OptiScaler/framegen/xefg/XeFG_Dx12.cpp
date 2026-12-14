@@ -344,9 +344,13 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
 
     xefg_swapchain_d3d12_init_params_t params {};
 
-    int intTarget = _maxInterpolationCount;
+    // GTXLab low-memory experiment: reserve capacity for at most three
+    // generated frames (4X total), not the SDK's unused 5X/6X capacity.
+    // The initialized maximum is immutable for the lifetime of the swapchain.
+    int intTarget = std::min(_maxInterpolationCount, 3);
 
-    // For old libxess_fg versions we use max to control interpolation count
+    // For old libxess_fg versions we use max to control interpolation count.
+    // Keep their existing initialization behavior.
     if (XeFGProxy::SetNumInterpolatedFrames() == nullptr)
         intTarget =
             Config::Instance()->FGInterpolationCount(Config::Instance()->FGXeFGInterpolationCount.value_or_default());
@@ -365,6 +369,7 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
         params.maxInterpolatedFrames = 1;
 
     params.maxInterpolatedFrames = intTarget;
+    LOG_INFO("GTXLab XeFG init capacity: supported={} requested={}", _maxInterpolationCount, intTarget);
 
     params.initFlags = XEFG_SWAPCHAIN_INIT_FLAG_NONE;
 
@@ -414,6 +419,11 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
         LOG_ERROR("D3D12GetSwapChainPtr error: {} ({})", magic_enum::enum_name(result), (UINT) result);
         return false;
     }
+
+    // Dispatch and the menu must respect the initialized capacity, not the
+    // larger hardware capability, until this swapchain is destroyed.
+    _maxInterpolationCount = intTarget;
+    LOG_INFO("GTXLab XeFG initialized capacity: {} generated frames", _maxInterpolationCount);
 
     // When forcing XeLL, always tell XeFG that FG is active, even tho we don't send anything
     if (State::Instance().activeFgInput == FGInput::ForceXeLL)
@@ -475,9 +485,13 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
 
     xefg_swapchain_d3d12_init_params_t params {};
 
-    int intTarget = _maxInterpolationCount;
+    // GTXLab low-memory experiment: reserve capacity for at most three
+    // generated frames (4X total), not the SDK's unused 5X/6X capacity.
+    // The initialized maximum is immutable for the lifetime of the swapchain.
+    int intTarget = std::min(_maxInterpolationCount, 3);
 
-    // For old libxess_fg versions we use max to control interpolation count
+    // For old libxess_fg versions we use max to control interpolation count.
+    // Keep their existing initialization behavior.
     if (XeFGProxy::SetNumInterpolatedFrames() == nullptr)
         intTarget =
             Config::Instance()->FGInterpolationCount(Config::Instance()->FGXeFGInterpolationCount.value_or_default());
@@ -496,6 +510,7 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
         params.maxInterpolatedFrames = 1;
 
     params.maxInterpolatedFrames = intTarget;
+    LOG_INFO("GTXLab XeFG init capacity: supported={} requested={}", _maxInterpolationCount, intTarget);
 
     params.initFlags = XEFG_SWAPCHAIN_INIT_FLAG_NONE;
 
@@ -547,6 +562,11 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
         LOG_ERROR("D3D12GetSwapChainPtr error: {} ({})", magic_enum::enum_name(result), (UINT) result);
         return false;
     }
+
+    // Dispatch and the menu must respect the initialized capacity, not the
+    // larger hardware capability, until this swapchain is destroyed.
+    _maxInterpolationCount = intTarget;
+    LOG_INFO("GTXLab XeFG initialized capacity: {} generated frames", _maxInterpolationCount);
 
     // When forcing XeLL, always tell XeFG that FG is active, even tho we don't send anything
     if (State::Instance().activeFgInput == FGInput::ForceXeLL)
