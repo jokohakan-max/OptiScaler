@@ -115,6 +115,34 @@ ID3D12PipelineState* RCAS_Dx12::NeuralPipeline(SharpenShader InShader, OptiVaria
     return _pipelineStateBaba;
 }
 
+bool RCAS_Dx12::EnsureDepthPipeline(SharpenShader shader)
+{
+    const bool das = shader == SharpenShader::DepthAwareDAS;
+    auto& pipeline = das ? _pipelineStateDASDA : _pipelineStateDA;
+    auto& failed = das ? _depthDasPipelineFailed : _depthPipelineFailed;
+
+    if (pipeline != nullptr)
+        return true;
+    if (failed || _device == nullptr)
+        return false;
+
+    const void* bytecode = das ? static_cast<const void*>(da_das_sharpen_cso)
+                               : static_cast<const void*>(da_rcas_sharpen_cso);
+    const size_t size = das ? sizeof(da_das_sharpen_cso) : sizeof(da_rcas_sharpen_cso);
+    const auto& source = das ? dasDASharpenCode : daRcasSharpenCode;
+
+    if (!CreateComputePipeline(_device, &pipeline, bytecode, size, source.c_str()))
+    {
+        DeferredRelease::Release(pipeline);
+        failed = true;
+        LOG_ERROR("GTXLab: depth-aware sharpening pipeline creation failed; using RCAS");
+        return false;
+    }
+
+    LOG_INFO("GTXLab: created depth-aware sharpening pipeline on demand (DAS={})", das);
+    return true;
+}
+
 bool RCAS_Dx12::EnsureNeuralPipeline(SharpenShader InShader, OptiVariant InVariant)
 {
     const bool isOpti = InShader == SharpenShader::OptiSharpen;
@@ -272,6 +300,10 @@ bool RCAS_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* I
     if (isNeural && !EnsureNeuralPipeline(sharpnessShader, optiVariant))
         sharpnessShader = SharpenShader::RCAS;
 
+    if ((sharpnessShader == SharpenShader::DepthAwareDAS || sharpnessShader == SharpenShader::DepthAware) &&
+        !EnsureDepthPipeline(sharpnessShader))
+        sharpnessShader = SharpenShader::RCAS;
+
     SetTimedShader(sharpnessShader, optiVariant);
 
     if (sharpnessShader == SharpenShader::DepthAwareDAS)
@@ -321,20 +353,8 @@ RCAS_Dx12::RCAS_Dx12(std::string InName, ID3D12Device* InDevice) : Shader_Dx12(I
         return;
     }
 
-    if (!CreateComputePipeline(InDevice, &_pipelineStateDA, da_rcas_sharpen_cso, sizeof(da_rcas_sharpen_cso),
-                               daRcasSharpenCode.c_str()))
-    {
-        LOG_ERROR("[{0}] Failed to create compute pipeline DA", _name);
-        return;
-    }
-
-    if (!CreateComputePipeline(InDevice, &_pipelineStateDASDA, da_das_sharpen_cso, sizeof(da_das_sharpen_cso),
-                               dasDASharpenCode.c_str()))
-    {
-        LOG_ERROR("[{0}] Failed to create compute pipeline DAS DA", _name);
-        return;
-    }
-
+    // GTXLab: do not recreate the two unused depth PSOs for every OptiSharpen context.
+    // Keep the plain RCAS pipeline for fallback; create depth pipelines only on demand.
     _init = InitHeaps(InDevice, _frameHeaps, RCAS_NUM_OF_HEAPS);
 }
 
