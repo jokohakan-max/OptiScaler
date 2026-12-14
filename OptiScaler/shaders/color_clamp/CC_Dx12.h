@@ -28,7 +28,7 @@ class ColorClamp_Dx12 : public Shader_Dx12
     void SetBufferState(ID3D12GraphicsCommandList* InCommandList, D3D12_RESOURCE_STATES InState);
 
     // InResource has to be readable by compute shaders, the buffer has to be in UNORDERED_ACCESS
-    bool Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource);
+    bool Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource, bool MeasureGpuTime = true);
 
     ID3D12Resource* Buffer() { return _buffer; }
     bool CanRender() const { return _init && _buffer != nullptr; }
