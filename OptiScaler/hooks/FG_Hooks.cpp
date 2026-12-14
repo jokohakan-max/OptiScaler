@@ -1109,6 +1109,11 @@ HRESULT FGHooks::hkResizeBuffers(IDXGISwapChain* This, UINT BufferCount, UINT Wi
         const auto waitResult = WaitForFGQueuesIdle();
 
         LOG_DEBUG("WaitForSingleObject result: {}", waitResult);
+        if (!waitResult && State::Instance().activeFgOutput == FGOutput::XeFG)
+        {
+            LOG_ERROR("GTXLab: refusing XeFG resize {}x{} after failed queue-idle wait", Width, Height);
+            return DXGI_ERROR_WAS_STILL_DRAWING;
+        }
     }
 
     if (State::Instance().activeFgOutput == FGOutput::XeFG)
@@ -1209,6 +1214,9 @@ HRESULT FGHooks::hkResizeBuffers(IDXGISwapChain* This, UINT BufferCount, UINT Wi
         // SwapChainFlags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     }
 
+    if (State::Instance().activeFgOutput == FGOutput::XeFG)
+        LOG_INFO("GTXLab: XeFG resize requested {}x{}, buffers={}", Width, Height, BufferCount);
+
     State::Instance().SCAllowTearing = (SwapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) > 0;
 
     State::Instance().SCLastFlags = SwapChainFlags;
@@ -1263,6 +1271,9 @@ HRESULT FGHooks::hkResizeBuffers(IDXGISwapChain* This, UINT BufferCount, UINT Wi
     _skipResize1 = false;
 
     LOG_DEBUG("Result: {:X}, Caller: {}", (UINT) result, Util::WhoIsTheCaller(_ReturnAddress()));
+
+    if (State::Instance().activeFgOutput == FGOutput::XeFG)
+        LOG_INFO("GTXLab: XeFG resize {}x{} result=0x{:X}", Width, Height, (UINT) result);
 
     if (result == S_OK)
     {
@@ -1340,6 +1351,11 @@ HRESULT FGHooks::hkResizeBuffers1(IDXGISwapChain3* This, UINT BufferCount, UINT 
         const auto waitResult = WaitForFGQueuesIdle();
 
         LOG_DEBUG("WaitForSingleObject result: {}", waitResult);
+        if (!waitResult && State::Instance().activeFgOutput == FGOutput::XeFG)
+        {
+            LOG_ERROR("GTXLab: refusing XeFG resize {}x{} after failed queue-idle wait", Width, Height);
+            return DXGI_ERROR_WAS_STILL_DRAWING;
+        }
     }
 
     if (State::Instance().activeFgOutput == FGOutput::XeFG)
@@ -1437,6 +1453,9 @@ HRESULT FGHooks::hkResizeBuffers1(IDXGISwapChain3* This, UINT BufferCount, UINT 
         // SwapChainFlags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     }
 
+    if (State::Instance().activeFgOutput == FGOutput::XeFG)
+        LOG_INFO("GTXLab: XeFG resize requested {}x{}, buffers={}", Width, Height, BufferCount);
+
     State::Instance().SCAllowTearing = (SwapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) > 0;
 
     State::Instance().SCLastFlags = SwapChainFlags;
@@ -1510,6 +1529,9 @@ HRESULT FGHooks::hkResizeBuffers1(IDXGISwapChain3* This, UINT BufferCount, UINT 
     }
 
     LOG_DEBUG("Result: {:X}, Caller: {}", (UINT) result, Util::WhoIsTheCaller(_ReturnAddress()));
+
+    if (State::Instance().activeFgOutput == FGOutput::XeFG)
+        LOG_INFO("GTXLab: XeFG resize {}x{} result=0x{:X}", Width, Height, (UINT) result);
 
     if (result == S_OK)
     {
