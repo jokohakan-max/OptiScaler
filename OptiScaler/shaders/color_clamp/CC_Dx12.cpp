@@ -41,14 +41,14 @@ bool ColorClamp_Dx12::NeedsClamp(DXGI_FORMAT InFormat)
     }
 }
 
-bool ColorClamp_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource)
+bool ColorClamp_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource, bool MeasureGpuTime)
 {
     if (!_init || _device == nullptr || InCmdList == nullptr || InResource == nullptr || _buffer == nullptr)
         return false;
 
     LOG_DEBUG("[{0}] Start!", _name);
 
-    ScopedGpuTime_Dx12 scopedGpuTime(GpuTime.get(), InCmdList);
+    ScopedGpuTime_Dx12 scopedGpuTime(MeasureGpuTime ? GpuTime.get() : nullptr, InCmdList);
 
     _counter++;
     _counter = _counter % CC_NUM_OF_HEAPS;
