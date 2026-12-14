@@ -832,11 +832,8 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     taps[7] = s_luma[s.y + 1][s.x];
     taps[8] = s_luma[s.y + 1][s.x + 1];
 
+    // TileLuma encodes invalid texels as -1; reuse the neighborhood minimum below.
     bool finite = true;
-
-    [unroll]
-    for (int i = 0; i < 9; i++)
-        finite = finite && TapOk(taps[i]);
 
 #if OPTI_WIDE
     // Distance-2 taps in training order: up, left, right, down (models with 13 or 25 taps)
@@ -844,8 +841,9 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     const bool wideBounds = (OPTI_MODEL_SEL == 1) ? kWideBounds1 : kWideBounds0;
     float4 tapsW = float4(s_luma[s.y - 2][s.x], s_luma[s.y][s.x - 2], s_luma[s.y][s.x + 2], s_luma[s.y + 2][s.x]);
 
+    const float wideMin = min(min(tapsW.x, tapsW.y), min(tapsW.z, tapsW.w));
     if (wideMean || wideBounds)
-        finite = finite && TapOk(tapsW.x) && TapOk(tapsW.y) && TapOk(tapsW.z) && TapOk(tapsW.w);
+        finite = finite && TapOk(wideMin);
 #endif
 
 #if OPTI_FULL
@@ -856,20 +854,11 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     float4 tapsD1 = float4(s_luma[s.y - 1][s.x - 2], s_luma[s.y - 1][s.x + 2], s_luma[s.y + 1][s.x - 2], s_luma[s.y + 1][s.x + 2]);
     float4 tapsD2 = float4(s_luma[s.y + 2][s.x - 2], s_luma[s.y + 2][s.x - 1], s_luma[s.y + 2][s.x + 1], s_luma[s.y + 2][s.x + 2]);
 
+    const float4 lo4 = min(min(tapsD0, tapsD1), tapsD2);
+    const float fullMin = min(min(lo4.x, lo4.y), min(lo4.z, lo4.w));
     if (fullMean || fullBounds)
-    {
-        [unroll]
-        for (int q = 0; q < 4; q++)
-            finite = finite && TapOk(tapsD0[q]) && TapOk(tapsD1[q]) && TapOk(tapsD2[q]);
-    }
+        finite = finite && TapOk(fullMin);
 #endif
-
-    // An Inf / NaN would poison the whole neighbourhood, leave the pixel as it is
-    if (!finite)
-    {
-        WritePassthrough(p, c, source.a, intensity);
-        return;
-    }
 
     // Negative luma (wide gamut / scRGB) was clamped to 0 at the tile load (TileLuma)
 
@@ -886,13 +875,21 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
         sum += taps[k];
     }
 
+    // All tile values are finite, nonnegative luma or the invalid sentinel.
+    // The already-computed min detects the same invalid 3x3 taps.
+    if (!finite || !TapOk(mn))
+    {
+        WritePassthrough(p, c, source.a, intensity);
+        return;
+    }
+
     float mean = sum / 9.0;
 
 #if OPTI_WIDE
 
     if (wideBounds)
     {
-        mn = min(mn, min(min(tapsW.x, tapsW.y), min(tapsW.z, tapsW.w)));
+        mn = min(mn, wideMin);
         mx = max(mx, max(max(tapsW.x, tapsW.y), max(tapsW.z, tapsW.w)));
     }
 
@@ -904,9 +901,8 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
 
     if (fullBounds)
     {
-        float4 lo4 = min(min(tapsD0, tapsD1), tapsD2);
         float4 hi4 = max(max(tapsD0, tapsD1), tapsD2);
-        mn = min(mn, min(min(lo4.x, lo4.y), min(lo4.z, lo4.w)));
+        mn = min(mn, fullMin);
         mx = max(mx, max(max(hi4.x, hi4.y), max(hi4.z, hi4.w)));
     }
 
@@ -982,8 +978,17 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     float spreadLo = ClampLowRel() ? ClampK() * min(mx - mn, mn) : spread;
     // LowP() > 0: contrast-aware undershoot, x (min / max) ** LowP(): full room for low-contrast texture, ~none next to a
     // much brighter neighbour, so no dark (colour-tinted) rim around lights and bright text
-    if (LowP() > 0.0)
-        spreadLo *= pow(mn / max(mx, kEps), LowP());
+    // GTXLab: both current presets use p=4. Avoid general log/exp power
+    // evaluation while preserving the clamp curve, including ratio == 0.
+    const float lowP = LowP();
+    if (lowP == 4.0)
+    {
+        const float ratio = mn / max(mx, kEps);
+        const float squared = ratio * ratio;
+        spreadLo *= squared * squared;
+    }
+    else if (lowP > 0.0)
+        spreadLo *= pow(mn / max(mx, kEps), lowP);
     lumaOut = clamp(lumaOut, mn - spreadLo, mx + spread);
 
     if (flat)
