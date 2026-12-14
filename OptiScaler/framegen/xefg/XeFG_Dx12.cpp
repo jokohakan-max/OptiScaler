@@ -894,6 +894,11 @@ bool XeFG_Dx12::Dispatch()
         state.fgChanged = true;
         UpdateTarget();
         Deactivate();
+
+        // UpdateTarget invalidates this dispatch's eligibility. Do not continue
+        // tagging resources or presenting an interpolation across a reset.
+        LOG_INFO("GTXLab: skipped XeFG dispatch after requested FG reset");
+        return false;
     }
 
     if (!_haveHudless.has_value())
