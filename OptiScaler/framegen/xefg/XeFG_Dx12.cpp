@@ -599,7 +599,19 @@ void XeFG_Dx12::CreateContext(ID3D12Device* device, FG_Constants& fgConstants)
     }
 
     _device = device;
-    CreateObjects(device);
+
+    // GTXLab: modern XeFG with game-provided inputs does not need our auxiliary
+    // command lists for normal SDK tagging. Keep eager setup for upscaler-driven
+    // inputs, older SDKs, and explicit UI/debug drawing. The existing
+    // GetUICommandList/GetSCCommandList paths create the objects on first use.
+    const bool needsHelperObjects = State::Instance().activeFgInput == FGInput::Upscaler ||
+                                    Version() < feature_version { 1, 2, 2 } ||
+                                    Config::Instance()->FGDrawUIOverFG.value_or_default() ||
+                                    State::Instance().fgHudlessCompare;
+    if (needsHelperObjects)
+        CreateObjects(device);
+    else if (_uiCommandAllocator[0] == nullptr)
+        LOG_INFO("GTXLab: deferred optional XeFG helper command objects");
 
     if (_fgContext == nullptr && _swapChainContext != nullptr)
     {
@@ -1331,6 +1343,7 @@ void XeFG_Dx12::CreateObjects(ID3D12Device* InDevice)
     if (_uiCommandAllocator[0] != nullptr)
         return;
 
+    LOG_INFO("GTXLab: allocating optional XeFG helper command objects");
     LOG_DEBUG("");
 
     do
