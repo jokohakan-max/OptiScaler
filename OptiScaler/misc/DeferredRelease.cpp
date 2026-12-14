@@ -25,6 +25,9 @@ struct Entry
 std::mutex mutex;
 std::vector<Entry> entries;
 uint64_t presentCounter = 0;
+size_t peakPending = 0;
+size_t releasedSinceReport = 0;
+auto lastReport = std::chrono::steady_clock::now();
 } // namespace
 
 void DeferredRelease::Enqueue(std::function<void()> destroy, uint64_t owner)
@@ -38,6 +41,8 @@ void DeferredRelease::Enqueue(std::function<void()> destroy, uint64_t owner)
 
     std::lock_guard lock(mutex);
     entries.push_back({ std::move(destroy), owner, presentCounter, std::chrono::steady_clock::now() });
+    if (entries.size() > peakPending)
+        peakPending = entries.size();
 }
 
 void DeferredRelease::DropOwnersExcept(const std::unordered_set<uint64_t>& keep)
@@ -93,6 +98,10 @@ static void ReleaseReady(bool present)
         return;
 
     std::vector<std::function<void()>> ready;
+    bool report = false;
+    size_t reportPending = 0;
+    size_t reportPeak = 0;
+    size_t reportReleased = 0;
 
     {
         std::lock_guard lock(mutex);
@@ -100,7 +109,7 @@ static void ReleaseReady(bool present)
         if (present)
             presentCounter++;
 
-        if (entries.empty())
+        if (entries.empty() && peakPending == 0 && releasedSinceReport == 0)
             return;
 
         const auto now = std::chrono::steady_clock::now();
@@ -118,10 +127,26 @@ static void ReleaseReady(bool present)
                           ready.push_back(std::move(entry.destroy));
                           return true;
                       });
+
+        releasedSinceReport += ready.size();
+        if (now - lastReport >= std::chrono::seconds(5))
+        {
+            report = true;
+            reportPending = entries.size();
+            reportPeak = peakPending;
+            reportReleased = releasedSinceReport;
+            peakPending = entries.size();
+            releasedSinceReport = 0;
+            lastReport = now;
+        }
     }
 
     for (auto& destroy : ready)
         destroy();
+
+    if (report)
+        LOG_INFO("GTXLab deferred release: pending={} peak={} scheduled={}", reportPending, reportPeak,
+                 reportReleased);
 
     if (!ready.empty())
         LOG_DEBUG("Released {} deferred objects", ready.size());
