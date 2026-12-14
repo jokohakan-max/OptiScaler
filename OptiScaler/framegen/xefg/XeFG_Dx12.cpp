@@ -344,10 +344,12 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
 
     xefg_swapchain_d3d12_init_params_t params {};
 
-    // GTXLab low-memory experiment: reserve capacity for at most three
-    // generated frames (4X total), not the SDK's unused 5X/6X capacity.
+    // GTXLab: keep the low-memory 4X default, while allowing optional
+    // higher capacity at startup. The SDK maximum is selected explicitly by 0.
     // The initialized maximum is immutable for the lifetime of the swapchain.
-    int intTarget = std::min(_maxInterpolationCount, 3);
+    const int configuredCapacity = Config::Instance()->FGXeFGMaxInterpolationCount.value_or_default();
+    int intTarget = configuredCapacity == 0 ? _maxInterpolationCount :
+                                             std::min(_maxInterpolationCount, configuredCapacity);
 
     // For old libxess_fg versions we use max to control interpolation count.
     // Keep their existing initialization behavior.
@@ -485,10 +487,12 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
 
     xefg_swapchain_d3d12_init_params_t params {};
 
-    // GTXLab low-memory experiment: reserve capacity for at most three
-    // generated frames (4X total), not the SDK's unused 5X/6X capacity.
+    // GTXLab: keep the low-memory 4X default, while allowing optional
+    // higher capacity at startup. The SDK maximum is selected explicitly by 0.
     // The initialized maximum is immutable for the lifetime of the swapchain.
-    int intTarget = std::min(_maxInterpolationCount, 3);
+    const int configuredCapacity = Config::Instance()->FGXeFGMaxInterpolationCount.value_or_default();
+    int intTarget = configuredCapacity == 0 ? _maxInterpolationCount :
+                                             std::min(_maxInterpolationCount, configuredCapacity);
 
     // For old libxess_fg versions we use max to control interpolation count.
     // Keep their existing initialization behavior.
