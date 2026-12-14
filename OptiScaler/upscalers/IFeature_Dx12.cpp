@@ -10,6 +10,7 @@
 #include "IFeature_Dx12.h"
 #include "State.h"
 #include <misc/DeferredRelease.h>
+#include <proxies/Dxgi_Proxy.h>
 #include <shaders/resource_copy/RC_Common.h>
 
 void IFeature_Dx12::ResourceBarrier(ID3D12GraphicsCommandList* InCommandList, ID3D12Resource* InResource,
@@ -327,6 +328,7 @@ bool IFeature_Dx12::Init(ID3D12Device* InDevice, ID3D12GraphicsCommandList* InCo
                          NVSDK_NGX_Parameter* InParameters)
 {
     Device = InDevice;
+    SampleUpscalerMemory("before-init", true);
 
     auto result = InitInternal(InCommandList, InParameters);
 
@@ -352,6 +354,7 @@ bool IFeature_Dx12::Init(ID3D12Device* InDevice, ID3D12GraphicsCommandList* InCo
         UpscalerTime = std::make_unique<GpuTime_Dx12>(InDevice);
     }
 
+    SampleUpscalerMemory(result ? "after-init" : "failed-init", true);
     return result;
 }
 
@@ -359,6 +362,7 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
 {
     // Frees deferred objects even when presents aren't hooked
     DeferredRelease::Collect();
+    SampleUpscalerMemory("evaluate");
 
     _subrectCopied = {};
 
@@ -775,6 +779,58 @@ std::optional<double> IFeature_Dx12::ReadUpscalerTime(void* commandQueueVoid)
     ReportGpuStageTimes();
 
     return sumOpts(lastUpscalerTime, lastRcasTime, lastOutputScalingTime);
+}
+
+void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
+{
+    if (Device == nullptr)
+        return;
+
+    const auto now = GetTickCount64();
+    if (!force && _gtxMemorySampleMs != 0 && now - _gtxMemorySampleMs < 2000)
+        return;
+    _gtxMemorySampleMs = now;
+
+    const auto luid = Device->GetAdapterLuid();
+    if (!_gtxMemoryAdapter || _gtxMemoryLuid.LowPart != luid.LowPart ||
+        _gtxMemoryLuid.HighPart != luid.HighPart)
+    {
+        _gtxMemoryAdapter.Reset();
+        // Use the existing DXGI proxy's factory entry point; never create another D3D device.
+        auto createFactory = DxgiProxy::CreateDxgiFactory1_();
+        if (createFactory == nullptr)
+            return;
+
+        Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+        Microsoft::WRL::ComPtr<IDXGIFactory4> factory4;
+        if (FAILED(createFactory(__uuidof(IDXGIFactory1), factory.GetAddressOf())) || !factory ||
+            FAILED(factory.As(&factory4)) || !factory4 ||
+            FAILED(factory4->EnumAdapterByLuid(luid, IID_PPV_ARGS(_gtxMemoryAdapter.GetAddressOf()))) ||
+            !_gtxMemoryAdapter)
+        {
+            _gtxMemoryAdapter.Reset();
+            return;
+        }
+
+        _gtxMemoryLuid = luid;
+    }
+
+    DXGI_QUERY_VIDEO_MEMORY_INFO local {};
+    DXGI_QUERY_VIDEO_MEMORY_INFO nonlocal {};
+    const auto hrLocal = _gtxMemoryAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local);
+    const auto hrNonlocal = _gtxMemoryAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &nonlocal);
+    if (FAILED(hrLocal))
+    {
+        _gtxMemoryAdapter.Reset();
+        return;
+    }
+
+    constexpr UINT64 MiB = 1024ull * 1024ull;
+    LOG_INFO("GTXLab SR memory: phase={} feature={:X} fg_output={} local={} budget={} over={} nonlocal={} nonlocal_valid={}",
+             phase, reinterpret_cast<uintptr_t>(this), static_cast<int>(State::Instance().activeFgOutput),
+             local.CurrentUsage / MiB, local.Budget / MiB,
+             (local.CurrentUsage > local.Budget ? local.CurrentUsage - local.Budget : 0) / MiB,
+             SUCCEEDED(hrNonlocal) ? nonlocal.CurrentUsage / MiB : 0ull, SUCCEEDED(hrNonlocal));
 }
 
 void IFeature_Dx12::ReportGpuStageTimes()
