@@ -190,6 +190,8 @@ bool IFeature_Dx12::PadInputs(ID3D12GraphicsCommandList* InCommandList, NVSDK_NG
         return false;
     }
 
+    _lastPadUseMs = GetTickCount64();
+
     auto disablePadding = [&](const char* reason)
     {
         LOG_ERROR("Can't pad {}, recreating the upscaler for the upscale size", reason);
@@ -344,8 +346,10 @@ bool IFeature_Dx12::Init(ID3D12Device* InDevice, ID3D12GraphicsCommandList* InCo
         _gpuStageStats = {};
         _lastGpuStageReportMs = 0;
         RCAS = std::make_unique<RCAS_Dx12>("RCAS", InDevice);
-        // DLSS/DLSSD take the bias mask as is
-        if (GetUpscalerType() != Upscaler::DLSS && GetUpscalerType() != Upscaler::DLSSD)
+        // FFX creates its bias shader only when a usable input mask requests it.
+        // Other backends retain their existing allocation behavior.
+        if (GetUpscalerType() != Upscaler::DLSS && GetUpscalerType() != Upscaler::DLSSD &&
+            GetUpscalerType() != Upscaler::FFX)
             Bias = std::make_unique<Bias_Dx12>("Bias", InDevice);
         // Avoid allocating GPU descriptors and pipeline state for an unused diagnostic feature.
         if (Config::Instance()->MagnifierEnabled.value_or_default())
@@ -823,6 +827,26 @@ void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
     {
         _gtxMemoryAdapter.Reset();
         return;
+    }
+
+    // Retire only private padding scratch that has been unused for 15 seconds.
+    // Sample runs before Evaluate builds the next command list's pass graph.
+    // The existing RC_Dx12 destructor defers GPU object release.
+    if (!force && local.Budget != 0 && local.CurrentUsage > local.Budget &&
+        _lastPadUseMs != 0 && now - _lastPadUseMs >= 15000)
+    {
+        unsigned int retired = 0;
+        for (auto& copy : PadCopy)
+        {
+            if (copy != nullptr)
+            {
+                copy.reset();
+                ++retired;
+            }
+        }
+        _lastPadUseMs = 0;
+        if (retired != 0)
+            LOG_INFO("GTXLab: retired {} idle padding resources under memory pressure", retired);
     }
 
     constexpr UINT64 MiB = 1024ull * 1024ull;
