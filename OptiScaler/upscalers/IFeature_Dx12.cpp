@@ -89,10 +89,14 @@ ID3D12Resource* IFeature_Dx12::SubrectInput(ID3D12GraphicsCommandList* InCommand
 
 ID3D12Resource* IFeature_Dx12::MaskInput(ID3D12Resource* InResource)
 {
-    if (InResource == nullptr || !RC_Formats::IsInteger(InResource->GetDesc().Format))
+    if (InResource == nullptr)
+        return nullptr;
+
+    const auto format = InResource->GetDesc().Format;
+    if (!RC_Formats::IsInteger(format))
         return InResource;
 
-    WarnIntegerMask(InResource->GetDesc().Format);
+    WarnIntegerMask(format);
     return nullptr;
 }
 
@@ -447,16 +451,35 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
 
     ID3D12Resource* paramOutput = nullptr;
     ID3D12Resource* paramMotion = nullptr;
-    ID3D12Resource* paramDepth = nullptr;
-
     InParameters->Get(NVSDK_NGX_Parameter_Output, &paramOutput);
     InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, &paramMotion);
-    InParameters->Get(NVSDK_NGX_Parameter_Depth, &paramDepth);
 
-    // The output base is needed before EvaluateInternal, which reads them again with this frame's render size.
-    // Kept as a copy, the backend reads the zeroed base when we place the output.
-    ReadSubrects(InParameters);
-    const Subrect outputRect = GetSubrect(SubrectSlot::Output);
+    // GTXLab: FFX reads all input subrects in GetRenderResolution before
+    // consuming them. Preflight only the output placement for this backend.
+    // Keep the original path for other backends.
+    Subrect outputRect {};
+    if (upscaler == Upscaler::FFX)
+    {
+        outputRect.Width = DisplayWidth();
+        outputRect.Height = DisplayHeight();
+        if (_outputSubrects)
+        {
+            const auto& keys = SubrectBaseKeys[(size_t) SubrectSlot::Output];
+            InParameters->Get(keys.first, &outputRect.X);
+            InParameters->Get(keys.second, &outputRect.Y);
+        }
+    }
+    else
+    {
+        ReadSubrects(InParameters);
+        outputRect = GetSubrect(SubrectSlot::Output);
+    }
+
+    ID3D12Resource* paramDepth = nullptr;
+    // Keep the pre-evaluation resource snapshot for all active sharpening
+    // passes, including a live shader change; skip it when no RCAS pass runs.
+    if (useRcas)
+        InParameters->Get(NVSDK_NGX_Parameter_Depth, &paramDepth);
 
     // Order is important as that's the order of shader dispatch
     // At most five passes: scaling, sharpening, magnifier, subrect placement and padding crop.
