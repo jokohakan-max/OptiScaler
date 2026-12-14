@@ -66,6 +66,8 @@ class IFeature_Dx12 : public virtual IFeature
 
     std::array<std::unique_ptr<RC_Dx12>, PadSlotCount> PadCopy;
     bool _padWarned = false;
+    // Last actual padding use, for pressure-driven retirement of inactive scratch.
+    ULONGLONG _lastPadUseMs = 0;
 
     // Padding costs the bigger size's work every frame, an upscale size kept this long gets its own upscaler
     static constexpr uint32_t PadStableFrames = 60;
