@@ -39,6 +39,8 @@
 #include <type_traits>
 #include <new>
 #include <cwchar>
+#include <unordered_map>
+#include <vector>
 #include <psapi.h>
 
 #pragma intrinsic(_ReturnAddress)
@@ -2021,6 +2023,230 @@ void RitCommitted(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* props, cons
         kind = 2;
     RitRegister(object, allocation.SizeInBytes, kind, props->Type, caller);
 }
+
+ // Advanced heap analysis: placed resources describe contents, not extra allocation bytes.
+ // Keep only CPU metadata. No persistent COM reference, no residency changes.
+struct RitHeapDetail
+{
+    uint64_t id, bytes;
+    size_t source;
+    D3D12_HEAP_TYPE type;
+    std::array<uint64_t, 4> counts {}, spans {};
+};
+struct RitHeapLifetime
+{
+    IUnknown* key;
+    std::shared_ptr<RitHeapDetail> detail;
+};
+struct RitPlacedLifetime
+{
+    std::shared_ptr<RitHeapDetail> detail;
+    uint64_t bytes;
+    size_t kind;
+};
+struct RitHeapRegistry
+{
+    std::mutex mutex;
+    std::unordered_map<IUnknown*, std::shared_ptr<RitHeapDetail>> heaps;
+    uint64_t nextId = 0;
+    uint32_t placedLive = 0;
+    uint64_t observed = 0, small = 0, missing = 0, failed = 0, capped = 0, invalid = 0;
+};
+// Callbacks can run late during process teardown. Keep metadata registry alive.
+RitHeapRegistry& RitDetails()
+{
+    static auto* registry = new RitHeapRegistry;
+    return *registry;
+}
+
+void __stdcall RitHeapDestroyed(void* data)
+{
+    std::unique_ptr<RitHeapLifetime> record(static_cast<RitHeapLifetime*>(data));
+    auto& r = RitDetails();
+    {
+        std::lock_guard lock(r.mutex);
+        auto it = r.heaps.find(record->key);
+        if (it != r.heaps.end() && it->second == record->detail)
+            r.heaps.erase(it);
+    }
+    if (!State::Instance().isShuttingDown)
+        LOG_INFO("GTXLab RIT heap destroy: id={} size_KiB={}", record->detail->id, record->detail->bytes / 1024);
+}
+
+void RitRegisterHeapDetail(IUnknown* object, const D3D12_HEAP_DESC& desc, const void* caller)
+{
+    if (desc.SizeInBytes < RitMinBytes)
+        return;
+    Microsoft::WRL::ComPtr<IUnknown> identity;
+    Microsoft::WRL::ComPtr<ID3DDestructionNotifier> notifier;
+    if (FAILED(object->QueryInterface(IID_PPV_ARGS(identity.GetAddressOf()))) ||
+        FAILED(object->QueryInterface(IID_PPV_ARGS(notifier.GetAddressOf()))))
+        return;
+    auto& r = RitDetails();
+    auto detail = std::make_shared<RitHeapDetail>();
+    detail->bytes = desc.SizeInBytes;
+    detail->source = RitSource(caller);
+    detail->type = desc.Properties.Type;
+    auto* record = new (std::nothrow) RitHeapLifetime { identity.Get(), detail };
+    if (!record)
+        return;
+    {
+        std::lock_guard lock(r.mutex);
+        if (r.heaps.size() >= 1024 || r.heaps.contains(identity.Get()))
+        {
+            delete record;
+            ++r.capped;
+            return;
+        }
+        detail->id = ++r.nextId;
+        r.heaps.emplace(identity.Get(), detail);
+    }
+    UINT callbackId = 0;
+    if (FAILED(notifier->RegisterDestructionCallback(&RitHeapDestroyed, record, &callbackId)))
+    {
+        std::lock_guard lock(r.mutex);
+        r.heaps.erase(identity.Get());
+        ++r.failed;
+        delete record;
+        return;
+    }
+    LOG_INFO("GTXLab RIT heap create: id={} source={} heap_type={} size_KiB={} flags={:#x}",
+             detail->id, RitSourceNames[detail->source], static_cast<unsigned>(detail->type),
+             detail->bytes / 1024, static_cast<unsigned>(desc.Flags));
+}
+
+void __stdcall RitPlacedDestroyed(void* data)
+{
+    std::unique_ptr<RitPlacedLifetime> record(static_cast<RitPlacedLifetime*>(data));
+    auto& r = RitDetails();
+    std::lock_guard lock(r.mutex);
+    --record->detail->counts[record->kind];
+    record->detail->spans[record->kind] -= record->bytes;
+    --r.placedLive;
+}
+
+void RitRegisterPlaced(ID3D12Device* device, ID3D12Heap* heap, uint64_t offset,
+                       const D3D12_RESOURCE_DESC* desc, IUnknown* object)
+{
+    if (!device || !heap || !desc || !object)
+        return;
+    auto& r = RitDetails();
+    Microsoft::WRL::ComPtr<IUnknown> identity;
+    if (FAILED(heap->QueryInterface(IID_PPV_ARGS(identity.GetAddressOf()))))
+        return;
+    std::shared_ptr<RitHeapDetail> detail;
+    {
+        std::lock_guard lock(r.mutex);
+        ++r.observed;
+        const auto it = r.heaps.find(identity.Get());
+        if (it == r.heaps.end())
+        {
+            ++r.missing;
+            return;
+        }
+        detail = it->second;
+        if (r.placedLive >= 16384)
+        {
+            ++r.capped;
+            return;
+        }
+    }
+    const auto bytes = device->GetResourceAllocationInfo(0, 1, desc).SizeInBytes;
+    if (!bytes || bytes == UINT64_MAX || offset > detail->bytes || bytes > detail->bytes - offset)
+    {
+        std::lock_guard lock(r.mutex);
+        ++r.invalid;
+        return;
+    }
+    if (bytes < RitMinBytes)
+    {
+        std::lock_guard lock(r.mutex);
+        ++r.small;
+        return;
+    }
+    size_t kind = 0;
+    if (desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
+        kind = 3;
+    else if (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL))
+        kind = 1;
+    else if (desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+        kind = 2;
+    Microsoft::WRL::ComPtr<ID3DDestructionNotifier> notifier;
+    auto* record = new (std::nothrow) RitPlacedLifetime { detail, bytes, kind };
+    if (!record || FAILED(object->QueryInterface(IID_PPV_ARGS(notifier.GetAddressOf()))))
+    {
+        delete record;
+        std::lock_guard lock(r.mutex);
+        ++r.failed;
+        return;
+    }
+    {
+        std::lock_guard lock(r.mutex);
+        if (r.placedLive >= 16384)
+        {
+            ++r.capped;
+            delete record;
+            return;
+        }
+        ++r.placedLive;
+        ++detail->counts[kind];
+        detail->spans[kind] += bytes;
+    }
+    UINT callbackId = 0;
+    if (FAILED(notifier->RegisterDestructionCallback(&RitPlacedDestroyed, record, &callbackId)))
+    {
+        RitPlacedDestroyed(record);
+        std::lock_guard lock(r.mutex);
+        ++r.failed;
+    }
+}
+
+void RitReportHeapDetails()
+{
+    auto& r = RitDetails();
+    std::vector<RitHeapDetail> snapshot;
+    uint64_t observed, small, missing, failed, capped, invalid;
+    uint32_t placedLive;
+    {
+        std::lock_guard lock(r.mutex);
+        snapshot.reserve(r.heaps.size());
+        for (const auto& [key, detail] : r.heaps)
+            snapshot.push_back(*detail);
+        observed = r.observed;
+        small = r.small;
+        missing = r.missing;
+        failed = r.failed;
+        capped = r.capped;
+        invalid = r.invalid;
+        placedLive = r.placedLive;
+    }
+    std::sort(snapshot.begin(), snapshot.end(), [](const auto& a, const auto& b)
+              { return a.bytes != b.bytes ? a.bytes > b.bytes : a.id < b.id; });
+    uint64_t heapBytes = 0;
+    std::array<uint64_t, 4> spans {}, counts {};
+    for (const auto& heap : snapshot)
+    {
+        heapBytes += heap.bytes;
+        for (size_t k = 0; k < 4; ++k)
+        {
+            spans[k] += heap.spans[k];
+            counts[k] += heap.counts[k];
+        }
+    }
+    // Spans may overlap due to aliasing, and small/unobserved resources are omitted.
+    // Never subtract the span sum from heap size or add it to allocation totals.
+    LOG_INFO("GTXLab RIT placed summary: heaps={} heap_KiB={} placed_live={} observed={} small={} missing_heap={} failed={} capped={} invalid={} texture_KiB={} rt_depth_KiB={} uav_KiB={} buffer_KiB={}",
+             snapshot.size(), heapBytes / 1024, placedLive, observed, small, missing, failed, capped, invalid,
+             spans[0] / 1024, spans[1] / 1024, spans[2] / 1024, spans[3] / 1024);
+    for (size_t i = 0; i < std::min<size_t>(12, snapshot.size()); ++i)
+    {
+        const auto& heap = snapshot[i];
+        LOG_INFO("GTXLab RIT heap detail: id={} source={} heap_type={} size_KiB={} texture_count={} texture_KiB={} rt_depth_count={} rt_depth_KiB={} uav_count={} uav_KiB={} buffer_count={} buffer_KiB={}",
+                 heap.id, RitSourceNames[heap.source], static_cast<unsigned>(heap.type), heap.bytes / 1024,
+                 heap.counts[0], heap.spans[0] / 1024, heap.counts[1], heap.spans[1] / 1024,
+                 heap.counts[2], heap.spans[2] / 1024, heap.counts[3], heap.spans[3] / 1024);
+    }
+}
 } // namespace
 
 void D3D12Hooks::ReportResourceIntelligence(uint64_t localBytes, uint64_t budgetBytes, uint64_t nonlocalBytes)
@@ -2050,6 +2276,7 @@ void D3D12Hooks::ReportResourceIntelligence(uint64_t localBytes, uint64_t budget
     LOG_INFO("GTXLab RIT summary: live_MiB={} tracked={} observed={} small={} unknown={} notifier_failed={} capped={} local_MiB={} budget_MiB={} nonlocal_MiB={}",
              total / MiB, ritRecords.load(), ritObserved.load(), ritSmall.load(), ritUnknown.load(), ritFailed.load(),
              ritCapped.load(), localBytes / MiB, budgetBytes / MiB, nonlocalBytes / MiB);
+    RitReportHeapDetails();
 }
 
 VALIDATE_HOOK(hkCreateCommittedResource, PFN_CreateCommittedResource)
@@ -2096,7 +2323,10 @@ static HRESULT hkCreateHeap(ID3D12Device* device, const D3D12_HEAP_DESC* desc, R
     const auto caller = _ReturnAddress();
     const auto result = o_CreateHeap(device, desc, riid, heap);
     if (ritScope.outer && SUCCEEDED(result) && desc && heap && *heap && RitEnabled())
+    {
         RitRegister(static_cast<IUnknown*>(*heap), desc->SizeInBytes, 4, desc->Properties.Type, caller);
+        RitRegisterHeapDetail(static_cast<IUnknown*>(*heap), *desc, caller);
+    }
     return result;
 }
 
@@ -2107,6 +2337,7 @@ static HRESULT hkCreatePlacedResource(ID3D12Device* device, ID3D12Heap* pHeap, U
                                       const D3D12_RESOURCE_DESC* pDesc, D3D12_RESOURCE_STATES InitialState,
                                       const D3D12_CLEAR_VALUE* pOptimizedClearValue, REFIID riid, void** ppvResource)
 {
+    RitCreateScope ritScope;
     if (!skipPlacedResource && pDesc != nullptr)
     {
         D3D12_RESOURCE_DESC localDesc = *pDesc;
@@ -2126,8 +2357,11 @@ static HRESULT hkCreatePlacedResource(ID3D12Device* device, ID3D12Heap* pHeap, U
         }
     }
 
-    return o_CreatePlacedResource(device, pHeap, HeapOffset, pDesc, InitialState, pOptimizedClearValue, riid,
-                                  ppvResource);
+    const auto result = o_CreatePlacedResource(device, pHeap, HeapOffset, pDesc, InitialState, pOptimizedClearValue,
+                                                riid, ppvResource);
+    if (ritScope.outer && SUCCEEDED(result) && ppvResource && *ppvResource && RitEnabled())
+        RitRegisterPlaced(device, pHeap, HeapOffset, pDesc, static_cast<IUnknown*>(*ppvResource));
+    return result;
 }
 
 VALIDATE_HOOK(hkSetResidencyPriority, PFN_SetResidencyPriority)
@@ -2631,7 +2865,7 @@ static void HookToDevice(ID3D12Device* InDevice)
     o_GetResourceAllocationInfo = ueSpoof ? (PFN_GetResourceAllocationInfo) pVTable[25] : nullptr;
     o_CreateCommittedResource = (ueSpoof || rit) ? (PFN_CreateCommittedResource) pVTable[27] : nullptr;
     o_CreateHeap = rit ? (PFN_CreateHeap) pVTable[28] : nullptr;
-    o_CreatePlacedResource = ueSpoof ? (PFN_CreatePlacedResource) pVTable[29] : nullptr;
+    o_CreatePlacedResource = (ueSpoof || rit) ? (PFN_CreatePlacedResource) pVTable[29] : nullptr;
 
     ID3D12Device1* device12_1 = nullptr;
     if (realDevice)
@@ -2680,6 +2914,8 @@ static void HookToDevice(ID3D12Device* InDevice)
             DetourAttach(&(PVOID&) o_CreateCommittedResource, hkCreateCommittedResource);
         if (o_CreateHeap != nullptr)
             DetourAttach(&(PVOID&) o_CreateHeap, hkCreateHeap);
+        if (o_CreatePlacedResource != nullptr)
+            DetourAttach(&(PVOID&) o_CreatePlacedResource, hkCreatePlacedResource);
 
         if (ueSpoof)
         {
@@ -2687,9 +2923,6 @@ static void HookToDevice(ID3D12Device* InDevice)
 
             if (o_CheckFeatureSupport != nullptr)
                 DetourAttach(&(PVOID&) o_CheckFeatureSupport, hkCheckFeatureSupport);
-
-            if (o_CreatePlacedResource != nullptr)
-                DetourAttach(&(PVOID&) o_CreatePlacedResource, hkCreatePlacedResource);
 
             if (o_GetResourceAllocationInfo != nullptr)
                 DetourAttach(&(PVOID&) o_GetResourceAllocationInfo, hkGetResourceAllocationInfo);
@@ -2711,8 +2944,9 @@ static void HookToDevice(ID3D12Device* InDevice)
         }
         else if (rit)
         {
-            LOG_INFO("GTXLab RIT enabled: committed={} explicit_heap={} min_KiB={} max_live_records={}",
-                     o_CreateCommittedResource != nullptr, o_CreateHeap != nullptr, RitMinBytes / 1024, RitMaxRecords);
+            LOG_INFO("GTXLab RIT enabled: committed={} explicit_heap={} placed={} min_KiB={} max_live_records={}",
+                     o_CreateCommittedResource != nullptr, o_CreateHeap != nullptr, o_CreatePlacedResource != nullptr,
+                     RitMinBytes / 1024, RitMaxRecords);
         }
     }
 
