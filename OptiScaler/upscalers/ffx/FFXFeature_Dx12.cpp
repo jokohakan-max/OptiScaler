@@ -531,7 +531,14 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     }
 
     LOG_DEBUG("Dispatch!!");
+    if (!_firstDispatchLogged)
+        LogLifecycleMemory("before-first-ffx-dispatch");
     auto result = FfxApiProxy::D3D12_Dispatch(&_context, &params.header);
+    if (!_firstDispatchLogged && result == FFX_API_RETURN_OK)
+    {
+        _firstDispatchLogged = true;
+        LogLifecycleMemory("after-first-ffx-dispatch");
+    }
 
     if (result != FFX_API_RETURN_OK)
     {

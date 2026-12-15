@@ -725,6 +725,13 @@ sl::Result StreamlineHooks::hkslFreeResources(sl::Feature feature, const sl::Vie
     if (feature == sl::kFeatureDLSS_G)
         return sl::Result::eOk;
 
+    auto& state = State::Instance();
+    if (feature == sl::kFeatureDLSS && !state.isShuttingDown && state.currentFeature != nullptr &&
+        state.activeFgInput == FGInput::DLSSG && state.activeFgOutput == FGOutput::XeFG)
+    {
+        const auto epoch = state.gtxUpscalerReleaseEpoch.fetch_add(1) + 1;
+        LOG_INFO("GTXLab: Streamline DLSS free requested, epoch={}", epoch);
+    }
     return o_slFreeResources(feature, viewport);
 }
 

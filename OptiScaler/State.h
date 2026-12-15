@@ -226,6 +226,14 @@ class State
     // Frame Generation
     FGInput activeFgInput = FGInput::NoFG;
     FGOutput activeFgOutput = FGOutput::NoFG;
+    // A release can happen on a game thread while the swapchain presents elsewhere.
+    // The next successful primary upscale acknowledges the observed generation.
+    std::atomic<uint64_t> gtxUpscalerReleaseEpoch { 0 };
+    std::atomic<uint64_t> gtxUpscalerReadyEpoch { 0 };
+    bool GtxUpscalerTransitionPending() const
+    {
+        return gtxUpscalerReleaseEpoch.load() != gtxUpscalerReadyEpoch.load();
+    }
     FGNvngxReplacement activeFgNvngx = FGNvngxReplacement::None;
     std::string fgNvngxCustom;
     // The custom FG Nvngx provider the session started with, a live switch doesn't change it: with Nvngx_FG managed

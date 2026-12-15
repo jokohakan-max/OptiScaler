@@ -635,6 +635,10 @@ void XeFG_Dx12::Activate()
 {
     LOG_DEBUG("");
 
+    if (Config::Instance()->GTXLabXeFGUpscalerTransitionGuard.value_or_default() &&
+        State::Instance().activeFgInput == FGInput::DLSSG && State::Instance().GtxUpscalerTransitionPending())
+        return;
+
     auto currentFeature = State::Instance().currentFeature;
     bool nativeAA = false;
     if (State::Instance().activeFgInput == FGInput::Upscaler && currentFeature != nullptr)
@@ -1526,6 +1530,21 @@ void XeFG_Dx12::CreateObjects(ID3D12Device* InDevice)
 
 bool XeFG_Dx12::Present()
 {
+    // Consume the release notification on the present path, rather than calling SDK
+    // SetEnabled from the game's resource-destruction hook.
+    if (Config::Instance()->GTXLabXeFGUpscalerTransitionGuard.value_or_default() &&
+        State::Instance().activeFgInput == FGInput::DLSSG && State::Instance().GtxUpscalerTransitionPending())
+    {
+        if (IsActive())
+        {
+            _resetAfterMissingInputs = true;
+            Disable();
+            ResetCounters();
+            LOG_INFO("GTXLab: XeFG suspended during primary upscaler transition, frame={}", _frameCount);
+        }
+        return false;
+    }
+
     auto fIndex = GetIndexWillBeDispatched();
     LOG_DEBUG("fIndex: {}", fIndex);
 

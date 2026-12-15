@@ -787,6 +787,7 @@ bool Config::Reload(std::filesystem::path iniPath)
             GTXLabXeLLDeduplicateSleep.set_from_config(readBool("fakenvapi", "GTXLabXeLLDeduplicateSleep"));
             GTXLabXeLLInvalidRetryGuard.set_from_config(readBool("fakenvapi", "GTXLabXeLLInvalidRetryGuard"));
             GTXLabXeFGFreshPresentGuard.set_from_config(readBool("fakenvapi", "GTXLabXeFGFreshPresentGuard"));
+            GTXLabXeFGUpscalerTransitionGuard.set_from_config(readBool("fakenvapi", "GTXLabXeFGUpscalerTransitionGuard"));
             FN_ForceLatencyFlex.set_from_config(readBool("fakenvapi", "ForceLatencyFlex"));
 
             if (auto v = readEnum<LFXMode>("fakenvapi", "LatencyFlexMode"))
@@ -2078,6 +2079,8 @@ bool Config::SaveIni()
                      GetBoolValue(Instance()->GTXLabXeLLInvalidRetryGuard.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "GTXLabXeFGFreshPresentGuard",
                      GetBoolValue(Instance()->GTXLabXeFGFreshPresentGuard.value_for_config()).c_str());
+        ini.SetValue("fakenvapi", "GTXLabXeFGUpscalerTransitionGuard",
+                     GetBoolValue(Instance()->GTXLabXeFGUpscalerTransitionGuard.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "ForceLatencyFlex",
                      GetBoolValue(Instance()->FN_ForceLatencyFlex.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "LatencyFlexMode",

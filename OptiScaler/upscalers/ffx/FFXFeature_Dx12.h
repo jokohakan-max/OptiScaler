@@ -21,6 +21,7 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
     uint64_t _lastClampSourceWidth = 0;
     uint32_t _lastClampSourceHeight = 0, _lastClampWidth = 0, _lastClampHeight = 0;
     uint32_t _loggedRenderWidth = 0, _loggedRenderHeight = 0;
+    bool _firstDispatchLogged = false;
     ULONGLONG _dispatchWindowStart = 0, _lastDispatchTick = 0;
     unsigned _dispatchCount = 0, _dispatchGaps = 0, _dispatchLongGaps = 0;
     ULONGLONG _dispatchGapSum = 0, _dispatchGapMax = 0;
@@ -69,6 +70,14 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
             return;
 
         if (_context != nullptr)
-            FfxApiProxy::D3D12_DestroyContext(&_context, NULL);
+        {
+            const bool sample = Device != nullptr && Device == State::Instance().currentD3D12Device;
+            if (sample)
+                LogLifecycleMemory("before-ffx-destroy");
+            const auto result = FfxApiProxy::D3D12_DestroyContext(&_context, NULL);
+            LOG_INFO("GTXLab FFX context destroy: handle={} result={}", Handle()->Id, static_cast<unsigned>(result));
+            if (sample)
+                LogLifecycleMemory("after-ffx-destroy");
+        }
     }
 };

@@ -875,7 +875,16 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_ReleaseFeature(NVSDK_NGX_Handle* 
         {
             // Clear global reference if it matches
             if (deviceContext == State::Instance().currentFeature)
-                State::Instance().currentFeature = nullptr;
+            {
+                auto& state = State::Instance();
+                if (!shutdown && !state.isShuttingDown && state.activeFgInput == FGInput::DLSSG &&
+                    state.activeFgOutput == FGOutput::XeFG && !state.rrHandles.contains(handleId))
+                {
+                    const auto epoch = state.gtxUpscalerReleaseEpoch.fetch_add(1) + 1;
+                    LOG_INFO("GTXLab: primary upscaler release, handle={} epoch={}", handleId, epoch);
+                }
+                state.currentFeature = nullptr;
+            }
 
             // Erase from map (smart pointer reset is implicit on erase)
             Dx12Contexts.erase(it);
@@ -1108,10 +1117,19 @@ static NVSDK_NGX_Result TryEvaluateOptiFeature(ID3D12GraphicsCommandList* InCmdL
     XeFGInputs::SetUpscalerInputs(InCmdList, InParameters, feature);
 
     // Evaluate the feature
+    const auto gtxReleaseEpoch = state.gtxUpscalerReleaseEpoch.load();
     bool evalSuccess = false;
     {
         ScopedSkipHeapCapture skip {};
         evalSuccess = feature->Evaluate(InCmdList, InParameters);
+
+        if (evalSuccess && state.activeFgInput == FGInput::DLSSG && state.activeFgOutput == FGOutput::XeFG &&
+            !rayReconstruction && state.gtxUpscalerReleaseEpoch.load() == gtxReleaseEpoch)
+        {
+            const auto oldEpoch = state.gtxUpscalerReadyEpoch.exchange(gtxReleaseEpoch);
+            if (oldEpoch != gtxReleaseEpoch)
+                LOG_INFO("GTXLab: primary upscale resumed, handle={} epoch={}", handleId, gtxReleaseEpoch);
+        }
 
         // Resource tracking
         UpscalerInputsDx12::UpscaleEnd(InCmdList, InParameters, feature);
