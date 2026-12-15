@@ -2,6 +2,7 @@
 
 #include "low_latency_tech.h"
 
+#include <atomic>
 #include <xell_d3d12.h>
 #include "low_latency/input/input_xell.h"
 #include <proxies/XeLL_Proxy.h>
@@ -10,6 +11,7 @@ class XeLL : public LowLatencyTech
 {
     uint64_t simulation_start_last_id {};
     uint64_t sleep_last_id {};
+    std::atomic<uint64_t> _lastSuccessfulSleepFrame { UINT64_MAX };
 
     xell_context_handle_t xell_context {};
     ID3D12Device* dx12_device = nullptr;
@@ -32,7 +34,7 @@ class XeLL : public LowLatencyTech
     decltype(&xellGetFramesReports) o_xellGetFramesReports = nullptr;
     decltype(&xellD3D12CreateContext) o_xellD3D12CreateContext = nullptr;
 
-    void xell_sleep(uint32_t frame_id);
+    void xell_sleep(uint32_t frame_id, bool fallback = false);
     void add_marker(uint32_t frame_id, xell_latency_marker_type_t marker);
 
   public:

@@ -6,14 +6,63 @@
 #include <proxies/XeLL_Proxy.h>
 #include <nvapi/fakenvapi/log.h>
 #include <wrl/client.h>
+#include <misc/FrameLimit.h>
+#include <chrono>
 
-void XeLL::xell_sleep(uint32_t frame_id)
+void XeLL::xell_sleep(uint32_t frame_id, bool fallback)
 {
-    // Don't call XeLL when trying to disable XeLL with XeFG active, or when another output does the sleeping
-    if (!markers_only && (!forced_mode || is_enabled()))
+    // Retain existing low-latency and markers-only conditions.
+    if (markers_only || (forced_mode && !is_enabled()))
+        return;
+
+    struct SleepStats
+    {
+        ULONGLONG reportMs = GetTickCount64();
+        unsigned calls = 0;
+        unsigned fallbackCalls = 0;
+        unsigned duplicates = 0;
+        unsigned failures = 0;
+        double totalMs = 0.0;
+        double maxMs = 0.0;
+    };
+    // Calls can originate from different game threads. Keep diagnostic accumulators thread-local.
+    static thread_local SleepStats stats;
+    const bool deduplicate = Config::Instance()->GTXLabXeLLDeduplicateSleep.value_or_default() &&
+                             forced_mode && frame_id != 0 && last_minimum_interval_us == 0 &&
+                             FrameLimit::targetFps() <= 0.0f;
+
+    if (deduplicate && _lastSuccessfulSleepFrame.load(std::memory_order_relaxed) == frame_id)
+    {
+        ++stats.duplicates;
+    }
+    else
     {
         LOG_TRACE_LOWLATENCY("Sleeping with frame_id: {}", frame_id);
-        o_xellSleep(xell_context, frame_id);
+        const auto start = std::chrono::steady_clock::now();
+        const auto result = o_xellSleep(xell_context, frame_id);
+        const auto elapsed =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        ++stats.calls;
+        if (fallback)
+            ++stats.fallbackCalls;
+        stats.totalMs += elapsed;
+        stats.maxMs = std::max(stats.maxMs, elapsed);
+        if (result == XELL_RESULT_SUCCESS)
+            _lastSuccessfulSleepFrame.store(frame_id, std::memory_order_relaxed);
+        else
+        {
+            _lastSuccessfulSleepFrame.store(UINT64_MAX, std::memory_order_relaxed);
+            ++stats.failures;
+        }
+    }
+
+    const auto now = GetTickCount64();
+    if (now - stats.reportMs >= 5000)
+    {
+        LOG_INFO("GTXLab XeLL sleep stats: calls={} fallback={} duplicate_skips={} failures={} avg_ms={:.3f} max_ms={:.3f} dedup={}",
+                 stats.calls, stats.fallbackCalls, stats.duplicates, stats.failures,
+                 stats.calls != 0 ? stats.totalMs / stats.calls : 0.0, stats.maxMs, deduplicate);
+        stats = SleepStats {};
     }
 }
 
@@ -64,6 +113,7 @@ bool XeLL::init(IUnknown* pDevice)
 
 void XeLL::deinit()
 {
+    _lastSuccessfulSleepFrame.store(UINT64_MAX, std::memory_order_relaxed);
     o_xellDestroyContext(xell_context);
 
     // Held while the context lives
@@ -115,6 +165,7 @@ void XeLL::set_sleep_mode(SleepMode* sleep_mode)
         const auto result = o_xellSetSleepMode(xell_context, &xell_sleep_params);
         if (result == XELL_RESULT_SUCCESS)
         {
+            _lastSuccessfulSleepFrame.store(UINT64_MAX, std::memory_order_relaxed);
             last_low_latency_mode = xell_sleep_params.bLowLatencyMode;
             last_minimum_interval_us = xell_sleep_params.minimumIntervalUs;
             last_low_latency_boost = xell_sleep_params.bLowLatencyBoost;
@@ -147,7 +198,7 @@ void XeLL::set_marker(IUnknown* pDevice, const MarkerParams& marker_params)
 
         // Call sleep just before simulation start if sleep isn't getting called
         if (sleep_last_id + 10 < simulation_start_last_id)
-            xell_sleep(frame_id);
+            xell_sleep(frame_id, true);
 
         add_marker(frame_id, XELL_SIMULATION_START);
         break;
