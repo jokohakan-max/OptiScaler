@@ -1625,7 +1625,25 @@ bool XeFG_Dx12::Present()
 
     _fgFramePresentId++;
 
-    return Dispatch();
+    const auto dispatched = Dispatch();
+    // XeFG tags are valid until the next present. If we did not submit a new frame ID,
+    // the SDK must not try to interpolate a second present using the consumed tags.
+    // Use the existing waiting-for-new-frame recovery only on the Streamline input path.
+    // Other Dispatch failure paths already deactivate or pause the SDK.
+    if (Config::Instance()->GTXLabXeFGFreshPresentGuard.value_or_default() && !dispatched &&
+        State::Instance().activeFgInput == FGInput::DLSSG &&
+        IsGenerating() && !_generationOff && _lastDispatchedFrame != 0 &&
+        _frameCount == _lastDispatchedFrame)
+    {
+        _resetAfterMissingInputs = true;
+        Deactivate();
+        if (!_isActive)
+        {
+            _waitingNewFrameData = true;
+            LOG_INFO("GTXLab: paused XeFG before present without fresh Streamline frame tags, frame={}", _frameCount);
+        }
+    }
+    return dispatched;
 }
 
 bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)

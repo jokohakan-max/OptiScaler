@@ -37,7 +37,8 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
     // Retry a rejected inferred ID at least every 100 ms, or immediately once the ID changes.
     // Do not skip explicit IDs, fallback sleeps, successful waits or external FPS caps.
     const bool guard = Config::Instance()->GTXLabXeLLInvalidRetryGuard.value_or_default() &&
-                       forced_mode && inferred && !fallback && frame_id != 0 && FrameLimit::targetFps() <= 0.0f;
+                       forced_mode && inferred && !fallback && frame_id != 0 &&
+                       last_minimum_interval_us == 0 && FrameLimit::targetFps() <= 0.0f;
     const auto invalidTicket = _invalidInferredRetry.load(std::memory_order_relaxed);
     const auto tick = GetTickCount();
     const bool suppressInvalidRetry = guard && invalidTicket != 0 &&

@@ -791,6 +791,7 @@ class Config
     CustomOptional<bool> ForceXeLL { false };
     CustomOptional<bool> GTXLabXeLLDeduplicateSleep { true };
     CustomOptional<bool> GTXLabXeLLInvalidRetryGuard { true };
+    CustomOptional<bool> GTXLabXeFGFreshPresentGuard { true };
     CustomOptional<bool> FN_ForceLatencyFlex { false };
     CustomOptional<LFXMode> FN_LatencyFlexMode { LFXMode::Conservative };
     CustomOptional<ForceReflex> FN_ForceReflex { ForceReflex::InGame };
