@@ -12,7 +12,8 @@ class Sl_Inputs
     bool infiniteDepth = false;
     sl::EngineType engineType = sl::EngineType::eCount;
     std::atomic<bool> _gameFGOff = false;
-    std::atomic<bool> _inputsUntagged = false;
+    std::atomic<bool> _depthUntagged = false;
+    std::atomic<bool> _velocityUntagged = false;
 
     std::mutex _frameBoundaryMutex;
     bool _isFrameFinished = true;
@@ -36,6 +37,10 @@ class Sl_Inputs
     void reportTagState(const sl::ResourceTag& tag);
     void reportEngineType(sl::EngineType type) { engineType = type; };
     void reportGameMode(sl::DLSSGMode mode) { _gameFGOff = mode == sl::DLSSGMode::eOff; };
+    bool GameStoppedProvidingInputs() const
+    {
+        return _gameFGOff.load() && (_depthUntagged.load() || _velocityUntagged.load());
+    }
     bool dispatchFG();
     void markPresent(uint64_t frameId);
 

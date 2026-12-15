@@ -135,7 +135,7 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
             LOG_TRACE("FG not enabled");
             return true;
         }
-        else if (state.activeFgInput == FGInput::DLSSG && _gameFGOff && _inputsUntagged)
+        else if (state.activeFgInput == FGInput::DLSSG && GameStoppedProvidingInputs())
         {
             // Some games keep tagging with DLSSG off, only stop when the inputs are untagged too
             if (fgOutput->IsActive())
@@ -317,8 +317,12 @@ void Sl_Inputs::reportTagState(const sl::ResourceTag& tag)
 {
     auto type = GetResourceType(tag.type);
 
-    if (type == FG_ResourceType::Depth || type == FG_ResourceType::Velocity)
-        _inputsUntagged = tag.resource == nullptr || tag.resource->native == nullptr;
+    // A valid depth tag must not erase the fact that motion vectors were withdrawn, or vice versa.
+    const bool untagged = tag.resource == nullptr || tag.resource->native == nullptr;
+    if (type == FG_ResourceType::Depth)
+        _depthUntagged = untagged;
+    else if (type == FG_ResourceType::Velocity)
+        _velocityUntagged = untagged;
 }
 
 bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint32_t frameId)

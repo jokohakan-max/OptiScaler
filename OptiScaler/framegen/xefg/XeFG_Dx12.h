@@ -49,6 +49,8 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     unsigned _invalidGameTimes = 0, _invalidOptiTimes = 0;
     double _gameTimeSum = 0.0, _optiTimeSum = 0.0;
     double _gameTimeMax = 0.0, _optiTimeMax = 0.0;
+    double _previousGameMs = 0.0, _gameDeltaSum = 0.0, _gameDeltaMax = 0.0;
+    unsigned _gameDeltaCount = 0;
     void ReportFrameTiming(double gameMs, double optiMs, float selectedMs, int source, bool fallback);
 
     // Dynamic MFG

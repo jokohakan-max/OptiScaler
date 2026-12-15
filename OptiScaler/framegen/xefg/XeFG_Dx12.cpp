@@ -801,9 +801,20 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
     {
         _gameTimeSum += gameMs;
         _gameTimeMax = std::max(_gameTimeMax, gameMs);
+        if (_previousGameMs > 0.0 && _previousGameMs < 250.0 && gameMs < 250.0)
+        {
+            const auto delta = std::abs(gameMs - _previousGameMs);
+            _gameDeltaSum += delta;
+            _gameDeltaMax = std::max(_gameDeltaMax, delta);
+            ++_gameDeltaCount;
+        }
+        _previousGameMs = gameMs;
     }
     else
+    {
         ++_invalidGameTimes;
+        _previousGameMs = 0.0;
+    }
     if (std::isfinite(optiMs) && optiMs > 0.0)
     {
         _optiTimeSum += optiMs;
@@ -826,6 +837,17 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
              Config::Instance()->FGXeFGTargetAsCapDMFG.value_or_default(),
              State::Instance().xefgDynamicCapFps, State::Instance().lastFGPresentMs,
              InputCommon::peek_sleep_ms(), _framesToInterpolate);
+    // A separate line preserves compatibility with the existing benchmark parser.
+    DWORD foregroundPid = 0;
+    const auto foreground = GetForegroundWindow();
+    if (foreground != nullptr)
+        GetWindowThreadProcessId(foreground, &foregroundPid);
+    const auto window = _hwnd != nullptr ? _hwnd : State::Instance().currentSwapchainDesc.OutputWindow;
+    LOG_INFO("GTXLab frame variance: pairs={} avg_abs_delta_ms={:.3f} max_abs_delta_ms={:.3f} foreground={} minimized={}",
+             _gameDeltaCount, _gameDeltaCount ? _gameDeltaSum / _gameDeltaCount : 0.0, _gameDeltaMax,
+             foregroundPid == GetCurrentProcessId(), window != nullptr && IsIconic(window));
+    _gameDeltaCount = 0;
+    _gameDeltaSum = _gameDeltaMax = 0.0;
     _lastTimingReportMs = now;
     _timingSamples = _timingFallbacks = _invalidGameTimes = _invalidOptiTimes = 0;
     _gameTimeSum = _optiTimeSum = _gameTimeMax = _optiTimeMax = 0.0;
@@ -834,6 +856,21 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
 bool XeFG_Dx12::Dispatch()
 {
     LOG_FUNC();
+
+    // A game-off request alone is not sufficient: some games still supply valid FG inputs
+    // when manual OptiScaler FG is enabled. Only suppress when the game also withdraws one.
+    auto& inputState = State::Instance();
+    if (inputState.activeFgInput == FGInput::DLSSG && inputState.slFGInputs.GameStoppedProvidingInputs())
+    {
+        if (IsActive())
+        {
+            _resetAfterMissingInputs = true;
+            Disable();
+            ResetCounters();
+            LOG_INFO("GTXLab: suspended XeFG after game disabled DLSSG and withdrew required input");
+        }
+        return false;
+    }
 
     UINT64 willDispatchFrame = 0;
     auto fIndex = GetDispatchIndex(willDispatchFrame);

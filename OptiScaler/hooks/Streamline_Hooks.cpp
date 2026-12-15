@@ -456,6 +456,9 @@ static sl::Result dummy_slDLSSGSetOptions(const sl::ViewportHandle& viewport, co
     const bool enabled = options.mode != sl::DLSSGMode::eOff;
     const int count = std::max(static_cast<int>(options.numFramesToGenerate), 1);
 
+    // The intercepted DLSSG path must feed the same mode tracking as the native hook.
+    state.slFGInputs.reportGameMode(options.mode);
+
     if (enabled != state.dlssgInputGameEnabled || count != state.dlssgInputGameInterpolationCount)
     {
         LOG_INFO("Game requested DLSSG mode: {}, numFramesToGenerate: {}", magic_enum::enum_name(options.mode),
