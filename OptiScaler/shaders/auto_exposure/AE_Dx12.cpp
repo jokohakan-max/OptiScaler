@@ -3,6 +3,10 @@
 
 #include "AE_Common.h"
 #include "precompile/AE_Shader.h"
+#if __has_include("precompile/AE_Wave_Shader.h")
+#include "precompile/AE_Wave_Shader.h"
+#define GTXLAB_AE_WAVE_BYTECODE 1
+#endif
 
 #include <Config.h>
 
@@ -168,11 +172,30 @@ AE_Dx12::AE_Dx12(std::string InName, ID3D12Device* InDevice) : Shader_Dx12(InNam
         return;
     }
 
-    if (!CreateComputePipeline(InDevice, &_pipelineState, AE_cso, sizeof(AE_cso), aeShader.c_str()))
+    bool wavePipeline = false;
+#ifdef GTXLAB_AE_WAVE_BYTECODE
+    if (Config::Instance()->GTXLabWaveAutoExposure.value_or_default() &&
+        Config::Instance()->UsePrecompiledShaders.value_or_default())
+    {
+        D3D12_FEATURE_DATA_D3D12_OPTIONS1 options {};
+        D3D12_FEATURE_DATA_SHADER_MODEL model { D3D_SHADER_MODEL_6_0 };
+        if (SUCCEEDED(InDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &options, sizeof(options))) &&
+            options.WaveOps && options.WaveLaneCountMin >= 4 &&
+            SUCCEEDED(InDevice->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model))) &&
+            model.HighestShaderModel >= D3D_SHADER_MODEL_6_0)
+        {
+            wavePipeline = CreateComputeShader(InDevice, _rootSignature, &_pipelineState, nullptr,
+                                               CD3DX12_SHADER_BYTECODE(AE_wave_cso, sizeof(AE_wave_cso)));
+        }
+    }
+#endif
+    if (!wavePipeline && !CreateComputePipeline(InDevice, &_pipelineState, AE_cso, sizeof(AE_cso), aeShader.c_str()))
     {
         LOG_ERROR("[{0}] Failed to create compute pipeline", _name);
         return;
     }
+
+    LOG_INFO("GTXLab AE reduction: {}", wavePipeline ? "wave" : "original");
 
     auto heapProps = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
     auto desc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_FLOAT, 1, 1, 1, 1, 1, 0,

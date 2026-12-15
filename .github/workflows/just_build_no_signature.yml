@@ -129,6 +129,23 @@ jobs:
           Write-Host "Compiled $symbol ($($bytes.Length) bytes)"
         }
 
+        $aeDir = Join-Path $env:GITHUB_WORKSPACE 'OptiScaler\shaders\auto_exposure\precompile'
+        $binary = Join-Path $env:RUNNER_TEMP 'AE_wave.dxil'
+        & $dxc.FullName -T cs_6_0 -E CSMain -O3 -Fo $binary (Join-Path $aeDir 'AE_Wave.hlsl')
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $binary)) { throw 'DXC failed for wave auto exposure' }
+        $bytes = [System.IO.File]::ReadAllBytes($binary)
+        if ($bytes.Length -lt 32) { throw 'Invalid AE wave bytecode' }
+        $lines = [System.Collections.Generic.List[string]]::new()
+        $lines.Add('#pragma once')
+        $lines.Add('inline static const unsigned char AE_wave_cso[] = {')
+        for ($i = 0; $i -lt $bytes.Length; $i += 16) {
+          $last = [Math]::Min($i + 15, $bytes.Length - 1)
+          $lines.Add('    ' + (($bytes[$i..$last] | ForEach-Object { '0x{0:x2}' -f $_ }) -join ', ') + ',')
+        }
+        $lines.Add('};')
+        [System.IO.File]::WriteAllLines((Join-Path $aeDir 'AE_Wave_Shader.h'), $lines)
+        Write-Host "Compiled AE_wave_cso ($($bytes.Length) bytes)"
+
     - name: Build
       working-directory: ${{env.GITHUB_WORKSPACE}}
       # Add additional options to the MSBuild command line here (like platform or verbosity level).
