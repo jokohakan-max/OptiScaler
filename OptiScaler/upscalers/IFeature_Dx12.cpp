@@ -872,6 +872,25 @@ void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
             LOG_INFO("GTXLab: retired {} idle padding resources under memory pressure", retired);
     }
 
+    // Under sustained game-process pressure, retire only optional helpers
+    // whose settings are disabled. Their destructors defer GPU resource
+    // releases; Evaluate recreates them on demand if enabled again.
+    // Do not evict game resources, active FSR history, or XeFG resources.
+    if (!force && local.Budget != 0 && local.CurrentUsage > local.Budget)
+    {
+        if (OutputScaler && !Config::Instance()->OutputScalingEnabled.value_or_default())
+        {
+            OutputScaler.reset();
+            lastOutputScalingTime.reset();
+            LOG_INFO("GTXLab menu recovery: retired disabled output scaler");
+        }
+        if (Magnifier && !Config::Instance()->MagnifierEnabled.value_or_default())
+        {
+            Magnifier.reset();
+            LOG_INFO("GTXLab menu recovery: retired disabled magnifier");
+        }
+    }
+
     constexpr UINT64 MiB = 1024ull * 1024ull;
     LOG_INFO("GTXLab SR memory: phase={} feature={:X} fg_output={} local={} budget={} over={} nonlocal={} nonlocal_valid={}",
              phase, reinterpret_cast<uintptr_t>(this), static_cast<int>(State::Instance().activeFgOutput),
