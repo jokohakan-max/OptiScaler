@@ -277,17 +277,24 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                 LOG_DEBUG("Input Bias mask exist..");
                 Config::Instance()->DisableReactiveMask.set_volatile_value(false);
 
-                if (std::optional<int32_t> barrier = Config::Instance()->MaskResourceBarrier; barrier.has_value())
-                    ForwardBarrier(InCommandList, paramReactiveMask2, (D3D12_RESOURCE_STATES) barrier.value(),
-                                   D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                const float biasStrength = Config::Instance()->DlssReactiveMaskBias.value_or_default();
+                const bool useBiasForTransparency = paramTransparency == nullptr &&
+                    Config::Instance()->FsrUseMaskForTransparency.value_or_default();
 
-                paramReactiveMask2 = SubrectInput(InCommandList, paramReactiveMask2, SubrectSlot::Mask);
+                // GTXLab: no consumer means no GPU barrier or subrect copy.
+                // Preserve the mask discovery and all active mask processing.
+                if (useBiasForTransparency || biasStrength > 0.0f)
+                {
+                    if (std::optional<int32_t> barrier = Config::Instance()->MaskResourceBarrier; barrier.has_value())
+                        ForwardBarrier(InCommandList, paramReactiveMask2, (D3D12_RESOURCE_STATES) barrier.value(),
+                                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-                if (paramTransparency == nullptr && Config::Instance()->FsrUseMaskForTransparency.value_or_default())
+                    paramReactiveMask2 = SubrectInput(InCommandList, paramReactiveMask2, SubrectSlot::Mask);
+                }
+
+                if (useBiasForTransparency)
                     params.transparencyAndComposition =
                         ffxApiGetResourceDX12(paramReactiveMask2, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-
-                const float biasStrength = Config::Instance()->DlssReactiveMaskBias.value_or_default();
                 if (biasStrength > 0.0f && Bias == nullptr)
                     Bias = std::make_unique<Bias_Dx12>("Bias", Device);
 
