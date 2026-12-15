@@ -108,6 +108,7 @@ class IFeature_Dx12 : public virtual IFeature
 
     // Created on the first view that doesn't start at (0, 0)
     std::array<std::unique_ptr<RC_Dx12>, (size_t) SubrectSlot::Count> SubrectCopy;
+    std::array<ULONGLONG, (size_t) SubrectSlot::Count> _subrectLastUseMs {};
     std::array<ID3D12Resource*, (size_t) SubrectSlot::Count> _subrectCopied {}; // This frame's copies
 
     void ResourceBarrier(ID3D12GraphicsCommandList* InCommandList, ID3D12Resource* InResource,

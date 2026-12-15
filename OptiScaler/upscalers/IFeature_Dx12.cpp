@@ -77,7 +77,12 @@ bool IFeature_Dx12::CheckSubrect(SubrectSlot InSlot, const Subrect& InRect, ID3D
     if (copy == nullptr)
         copy = std::make_unique<RC_Dx12>("Subrect Copy", Device, InSlot == SubrectSlot::Depth);
 
-    return copy->IsInit();
+    if (!copy->IsInit())
+        return false;
+
+    // Track input and output scratch use, including the output-placement pass.
+    _subrectLastUseMs[(size_t) InSlot] = GetTickCount64();
+    return true;
 }
 
 ID3D12Resource* IFeature_Dx12::SubrectInput(ID3D12GraphicsCommandList* InCommandList, ID3D12Resource* InResource,
@@ -896,6 +901,20 @@ void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
     // Do not evict game resources, active FSR history, or XeFG resources.
     if (!force && local.Budget != 0 && local.CurrentUsage > local.Budget)
     {
+        // Reclaim private subrect scratch only after sustained inactivity.
+        // The existing RC_Dx12 destructor uses deferred GPU release.
+        for (size_t slot = 0; slot < SubrectCopy.size(); ++slot)
+        {
+            if (SubrectCopy[slot] && _subrectLastUseMs[slot] != 0 &&
+                now - _subrectLastUseMs[slot] >= 15000)
+            {
+                SubrectCopy[slot].reset();
+                _subrectCopied[slot] = nullptr;
+                _subrectLastUseMs[slot] = 0;
+                LOG_INFO("GTXLab: retired idle subrect scratch slot {}", slot);
+            }
+        }
+
         if (OutputScaler && !Config::Instance()->OutputScalingEnabled.value_or_default())
         {
             OutputScaler.reset();
