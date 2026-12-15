@@ -2050,7 +2050,7 @@ struct RitHeapRegistry
     std::unordered_map<IUnknown*, std::shared_ptr<RitHeapDetail>> heaps;
     uint64_t nextId = 0;
     uint32_t placedLive = 0;
-    uint64_t observed = 0, small = 0, missing = 0, failed = 0, capped = 0, invalid = 0;
+    uint64_t observed = 0, smallCount = 0, missing = 0, failed = 0, capped = 0, invalid = 0;
 };
 // Callbacks can run late during process teardown. Keep metadata registry alive.
 RitHeapRegistry& RitDetails()
@@ -2161,7 +2161,7 @@ void RitRegisterPlaced(ID3D12Device* device, ID3D12Heap* heap, uint64_t offset,
     if (bytes < RitMinBytes)
     {
         std::lock_guard lock(r.mutex);
-        ++r.small;
+        ++r.smallCount;
         return;
     }
     size_t kind = 0;
@@ -2205,7 +2205,7 @@ void RitReportHeapDetails()
 {
     auto& r = RitDetails();
     std::vector<RitHeapDetail> snapshot;
-    uint64_t observed, small, missing, failed, capped, invalid;
+    uint64_t observed, smallCount, missing, failed, capped, invalid;
     uint32_t placedLive;
     {
         std::lock_guard lock(r.mutex);
@@ -2213,7 +2213,7 @@ void RitReportHeapDetails()
         for (const auto& [key, detail] : r.heaps)
             snapshot.push_back(*detail);
         observed = r.observed;
-        small = r.small;
+        smallCount = r.smallCount;
         missing = r.missing;
         failed = r.failed;
         capped = r.capped;
@@ -2236,7 +2236,7 @@ void RitReportHeapDetails()
     // Spans may overlap due to aliasing, and small/unobserved resources are omitted.
     // Never subtract the span sum from heap size or add it to allocation totals.
     LOG_INFO("GTXLab RIT placed summary: heaps={} heap_KiB={} placed_live={} observed={} small={} missing_heap={} failed={} capped={} invalid={} texture_KiB={} rt_depth_KiB={} uav_KiB={} buffer_KiB={}",
-             snapshot.size(), heapBytes / 1024, placedLive, observed, small, missing, failed, capped, invalid,
+             snapshot.size(), heapBytes / 1024, placedLive, observed, smallCount, missing, failed, capped, invalid,
              spans[0] / 1024, spans[1] / 1024, spans[2] / 1024, spans[3] / 1024);
     for (size_t i = 0; i < std::min<size_t>(12, snapshot.size()); ++i)
     {
