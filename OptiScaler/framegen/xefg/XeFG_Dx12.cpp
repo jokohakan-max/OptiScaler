@@ -1080,25 +1080,27 @@ bool XeFG_Dx12::Dispatch()
         memcpy(constData.viewMatrix, view.r, sizeof(view));
     }
 
+    auto cameraNear = _cameraNear[fIndex];
+    auto cameraFar = _cameraFar[fIndex];
     if (Config::Instance()->FGXeFGDepthInverted.value_or_default())
-        std::swap(_cameraNear[fIndex], _cameraFar[fIndex]);
+        std::swap(cameraNear, cameraFar);
 
-    if (_infiniteDepth && _cameraFar[fIndex] > _cameraNear[fIndex])
-        _cameraFar[fIndex] = std::numeric_limits<float>::infinity();
-    else if (_infiniteDepth && _cameraNear[fIndex] > _cameraFar[fIndex])
-        _cameraNear[fIndex] = std::numeric_limits<float>::infinity();
+    if (_infiniteDepth && cameraFar > cameraNear)
+        cameraFar = std::numeric_limits<float>::infinity();
+    else if (_infiniteDepth && cameraNear > cameraFar)
+        cameraNear = std::numeric_limits<float>::infinity();
 
     // Cyberpunk seems to be sending LH so do the same
     // it also sends some extra data in usually empty spots but no idea what that is
-    if (_cameraNear[fIndex] > 0.f && _cameraFar[fIndex] > 0.f &&
+    if (cameraNear > 0.f && cameraFar > 0.f &&
         !XMScalarNearEqual(_cameraVFov[fIndex], 0.0f, 0.00001f) &&
         !XMScalarNearEqual(_cameraAspectRatio[fIndex], 0.0f, 0.00001f))
     {
-        if (XMScalarNearEqual(_cameraNear[fIndex], _cameraFar[fIndex], 0.00001f))
-            _cameraFar[fIndex]++;
+        if (XMScalarNearEqual(cameraNear, cameraFar, 0.00001f))
+            cameraFar++;
 
         auto projectionMatrix = XMMatrixPerspectiveFovLH(_cameraVFov[fIndex], _cameraAspectRatio[fIndex],
-                                                         _cameraNear[fIndex], _cameraFar[fIndex]);
+                                                         cameraNear, cameraFar);
         memcpy(constData.projectionMatrix, projectionMatrix.r, sizeof(projectionMatrix));
     }
     else

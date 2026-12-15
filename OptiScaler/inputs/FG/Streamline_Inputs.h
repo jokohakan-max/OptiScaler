@@ -15,7 +15,7 @@ class Sl_Inputs
     std::atomic<bool> _depthUntagged = false;
     std::atomic<bool> _velocityUntagged = false;
 
-    std::mutex _frameBoundaryMutex;
+    mutable std::mutex _frameBoundaryMutex;
     bool _isFrameFinished = true;
 
     uint32_t _currentFrameId = 0;

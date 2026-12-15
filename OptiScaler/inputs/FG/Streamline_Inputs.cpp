@@ -41,6 +41,7 @@ void Sl_Inputs::CheckForFrame(IFGFeature* fg, uint32_t frameId)
 
 int Sl_Inputs::IndexForFrameId(uint32_t frameId) const
 {
+    std::scoped_lock lock(_frameBoundaryMutex);
     for (int i = 0; i < BUFFER_COUNT; i++)
     {
         if (_frameIdIndex[i] == frameId)
@@ -48,6 +49,14 @@ int Sl_Inputs::IndexForFrameId(uint32_t frameId) const
     }
 
     return -1;
+}
+
+static bool UseXeFGFrameSlotGuard()
+{
+    const auto& state = State::Instance();
+    return Config::Instance()->GTXLabXeFGFrameSlotGuard.value_or_default() &&
+           state.currentFG != nullptr && state.activeFgInput == FGInput::DLSSG &&
+           state.activeFgOutput == FGOutput::XeFG;
 }
 
 bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
@@ -59,6 +68,20 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
         return false;
 
     CheckForFrame(fgOutput, frameId);
+
+    // Explicit Streamline tokens must address the same slot as the resource tags.
+    // Untokened calls retain their existing current-slot behavior.
+    int constantIndex = -1;
+    const bool slotGuard = UseXeFGFrameSlotGuard();
+    if (slotGuard && frameId != 0)
+    {
+        constantIndex = IndexForFrameId(frameId);
+        if (constantIndex < 0)
+        {
+            LOG_WARN("GTXLab: ignored unmapped XeFG constants, token={}", frameId);
+            return false;
+        }
+    }
 
     auto data = sl::Constants {};
     bool dataFound = false;
@@ -236,25 +259,34 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
             data.cameraFar = data.cameraNear + 1.0f;
         }
 
-        fgOutput->SetCameraValues(data.cameraNear, data.cameraFar, data.cameraFOV, data.cameraAspectRatio, 0.0f);
+        // Check again after EvaluateState, which may reconfigure frame generation.
+        if (slotGuard && frameId != 0)
+        {
+            constantIndex = IndexForFrameId(frameId);
+            if (constantIndex < 0)
+                return true;
+        }
+        fgOutput->SetCameraValues(data.cameraNear, data.cameraFar, data.cameraFOV, data.cameraAspectRatio, 0.0f,
+                                  constantIndex);
 
-        fgOutput->SetJitter(data.jitterOffset.x, data.jitterOffset.y);
+        fgOutput->SetJitter(data.jitterOffset.x, data.jitterOffset.y, constantIndex);
 
         // Streamline is not 100% clear on if we should multiply by resolution or not.
         // But UE games and Dead Rising expect that multiplication to be done, even if the scale is 1.0.
         // bool multiplyByResolution = dataCopy.mvecScale.x != 1.f || dataCopy.mvecScale.y != 1.f;
         bool multiplyByResolution = true;
         if (multiplyByResolution)
-            fgOutput->SetMVScale(data.mvecScale.x * mvsWidth, data.mvecScale.y * mvsHeight);
+            fgOutput->SetMVScale(data.mvecScale.x * mvsWidth, data.mvecScale.y * mvsHeight, constantIndex);
         else
-            fgOutput->SetMVScale(data.mvecScale.x, data.mvecScale.y);
+            fgOutput->SetMVScale(data.mvecScale.x, data.mvecScale.y, constantIndex);
 
         fgOutput->SetCameraData(reinterpret_cast<float*>(&data.cameraPos), reinterpret_cast<float*>(&data.cameraUp),
-                                reinterpret_cast<float*>(&data.cameraRight), reinterpret_cast<float*>(&data.cameraFwd));
+                                reinterpret_cast<float*>(&data.cameraRight), reinterpret_cast<float*>(&data.cameraFwd),
+                                constantIndex);
 
-        fgOutput->SetReset(data.reset == sl::Boolean::eTrue);
+        fgOutput->SetReset(data.reset == sl::Boolean::eTrue, constantIndex);
 
-        fgOutput->SetFrameTimeDelta(static_cast<float>(State::Instance().lastFGFrameTime));
+        fgOutput->SetFrameTimeDelta(static_cast<float>(State::Instance().lastFGFrameTime), constantIndex);
     }
     else
     {
@@ -390,6 +422,11 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
 
         if (frameIndex < 0)
         {
+            if (UseXeFGFrameSlotGuard())
+            {
+                LOG_WARN("GTXLab: ignored unmapped XeFG resource, token={} type={}", frameId, tag.type);
+                return false;
+            }
             LOG_WARN("Frame ID {} not found in tracking, using current index {}", frameId, _currentIndex);
             frameIndex = _currentIndex;
         }
@@ -423,17 +460,18 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
     }
     else if (type == FG_ResourceType::HudlessColor)
     {
-        fgOutput->SetInterpolationRect(width, height);
+        fgOutput->SetInterpolationRect(width, height, UseXeFGFrameSlotGuard() ? frameIndex : -1);
     }
     else if (type == FG_ResourceType::UIColor)
     {
         // Fallback size logic
         UINT64 rectWidth = 0;
         UINT rectHeight = 0;
-        fgOutput->GetInterpolationRect(rectWidth, rectHeight, _currentIndex);
+        const bool slotGuard = UseXeFGFrameSlotGuard();
+        fgOutput->GetInterpolationRect(rectWidth, rectHeight, slotGuard ? frameIndex : _currentIndex);
 
         if (rectWidth == 0)
-            fgOutput->SetInterpolationRect(width, height);
+            fgOutput->SetInterpolationRect(width, height, slotGuard ? frameIndex : -1);
     }
 
     if (isVulkan)
