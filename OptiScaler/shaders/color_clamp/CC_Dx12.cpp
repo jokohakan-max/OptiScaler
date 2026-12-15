@@ -48,7 +48,7 @@ bool ColorClamp_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resou
 
     LOG_DEBUG("[{0}] Start!", _name);
 
-    ScopedGpuTime_Dx12 scopedGpuTime(MeasureGpuTime ? GpuTime.get() : nullptr, InCmdList);
+    ScopedGpuTime_Dx12 scopedGpuTime(OptionalGpuTimer(MeasureGpuTime), InCmdList);
 
     _counter++;
     _counter = _counter % CC_NUM_OF_HEAPS;
@@ -74,7 +74,7 @@ bool ColorClamp_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resou
     return true;
 }
 
-ColorClamp_Dx12::ColorClamp_Dx12(std::string InName, ID3D12Device* InDevice) : Shader_Dx12(InName, InDevice)
+ColorClamp_Dx12::ColorClamp_Dx12(std::string InName, ID3D12Device* InDevice) : Shader_Dx12(InName, InDevice, false)
 {
     if (InDevice == nullptr)
     {

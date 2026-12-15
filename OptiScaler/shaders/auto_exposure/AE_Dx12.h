@@ -43,6 +43,7 @@ class AE_Dx12 : public Shader_Dx12
                   bool MeasureGpuTime = true);
 
     ID3D12Resource* Exposure() { return _exposure; }
+    ID3D12Resource* DataBuffer() { return _data; }
 
     AE_Dx12(std::string InName, ID3D12Device* InDevice);
 

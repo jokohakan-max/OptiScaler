@@ -22,6 +22,7 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback)
         unsigned fallbackCalls = 0;
         unsigned duplicates = 0;
         unsigned failures = 0;
+        int firstFailure = 0, lastFailure = 0;
         double totalMs = 0.0;
         double maxMs = 0.0;
     };
@@ -52,6 +53,9 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback)
         else
         {
             _lastSuccessfulSleepFrame.store(UINT64_MAX, std::memory_order_relaxed);
+            if (stats.failures == 0)
+                stats.firstFailure = static_cast<int>(result);
+            stats.lastFailure = static_cast<int>(result);
             ++stats.failures;
         }
     }
@@ -62,6 +66,10 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback)
         LOG_INFO("GTXLab XeLL sleep stats: calls={} fallback={} duplicate_skips={} failures={} avg_ms={:.3f} max_ms={:.3f} dedup={}",
                  stats.calls, stats.fallbackCalls, stats.duplicates, stats.failures,
                  stats.calls != 0 ? stats.totalMs / stats.calls : 0.0, stats.maxMs, deduplicate);
+        if (stats.failures != 0)
+            LOG_INFO("GTXLab XeLL failure codes: first={} last={} count={} frame={} forced={} interval_us={}",
+                     stats.firstFailure, stats.lastFailure, stats.failures, frame_id, forced_mode,
+                     last_minimum_interval_us);
         stats = SleepStats {};
     }
 }

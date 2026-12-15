@@ -129,6 +129,10 @@ class IFeature_Dx12 : public virtual IFeature
     // Masks with integer formats can't be read as float, they are treated as not given
     ID3D12Resource* MaskInput(ID3D12Resource* InResource);
 
+    // Allocation estimates for our own live scratch only, not SDK or game memory.
+    UINT64 ScratchAllocationBytes(ID3D12Resource* resource) const;
+    virtual UINT64 BackendScratchAllocationBytes(bool memoryPressure, ULONGLONG now) { return 0; }
+
     virtual bool InitInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters) = 0;
     virtual bool EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters) = 0;
 

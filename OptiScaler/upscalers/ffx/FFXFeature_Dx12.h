@@ -14,6 +14,7 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
     bool _customAutoExposure = false;
 
     std::unique_ptr<ColorClamp_Dx12> _colorClamp;
+    ULONGLONG _lastColorClampUseMs = 0;
 
     // Custom upscaler dll, nullptr for the regular FFX ones
     CustomFfxModule* _customUpscaler = nullptr;
@@ -28,6 +29,7 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
 
   protected:
     bool InitFFX(const NVSDK_NGX_Parameter* InParameters);
+    UINT64 BackendScratchAllocationBytes(bool memoryPressure, ULONGLONG now) override;
 
   public:
     FFXFeatureDx12(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters, const std::string& customUpscaler = "");

@@ -532,6 +532,24 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     return true;
 }
 
+UINT64 FFXFeatureDx12::BackendScratchAllocationBytes(bool memoryPressure, ULONGLONG now)
+{
+    // The clamp is stateless. Retire only if the input/model has not needed it for 15 seconds.
+    // Its destructor defers release of GPU objects through the existing retirement mechanism.
+    if (memoryPressure && _colorClamp && _lastColorClampUseMs != 0 &&
+        now - _lastColorClampUseMs >= 15000)
+    {
+        _colorClamp.reset();
+        _lastColorClampUseMs = 0;
+        LOG_INFO("GTXLab: retired inactive color clamp under memory pressure");
+    }
+    UINT64 bytes = _colorClamp ? ScratchAllocationBytes(_colorClamp->Buffer()) : 0;
+    if (_autoExposure)
+        bytes += ScratchAllocationBytes(_autoExposure->Exposure()) +
+                 ScratchAllocationBytes(_autoExposure->DataBuffer());
+    return bytes;
+}
+
 ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCommandList, ID3D12Resource* InColor)
 {
     if (Version().major < 4 || !ColorClamp_Dx12::NeedsClamp(InColor->GetDesc().Format))
@@ -541,6 +559,7 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
     if (FSR4Models::ActiveModel(_upscalerModule) == FSR4Model::FP8)
         return InColor;
 
+    _lastColorClampUseMs = GetTickCount64();
     if (_colorClamp == nullptr)
         _colorClamp = std::make_unique<ColorClamp_Dx12>("ColorClamp", Device);
 

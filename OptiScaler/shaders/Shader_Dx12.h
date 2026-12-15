@@ -19,6 +19,14 @@ class Shader_Dx12
     int _counter = 0;
 
     std::unique_ptr<GpuTime_Dx12> GpuTime = nullptr;
+    GpuTime_Dx12* OptionalGpuTimer(bool measure)
+    {
+        if (!measure)
+            return nullptr;
+        if (!GpuTime && _device)
+            GpuTime = std::make_unique<GpuTime_Dx12>(_device);
+        return GpuTime.get();
+    }
 
     ID3D12RootSignature* _rootSignature = nullptr;
     ID3D12PipelineState* _pipelineState = nullptr;
@@ -60,9 +68,9 @@ class Shader_Dx12
   public:
     bool IsInit() const { return _init; }
     std::string Name() const { return _name; }
-    std::optional<double> ReadGpuTime(ID3D12CommandQueue* commandQueue) { return GpuTime->ReadGpuTime(commandQueue); }
+    std::optional<double> ReadGpuTime(ID3D12CommandQueue* commandQueue) { return GpuTime ? GpuTime->ReadGpuTime(commandQueue) : std::nullopt; }
 
-    Shader_Dx12(std::string InName, ID3D12Device* InDevice);
+    Shader_Dx12(std::string InName, ID3D12Device* InDevice, bool createTimer = true);
 
     ~Shader_Dx12();
 };

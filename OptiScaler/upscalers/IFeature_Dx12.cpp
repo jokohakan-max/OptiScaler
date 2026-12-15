@@ -831,6 +831,15 @@ std::optional<double> IFeature_Dx12::ReadUpscalerTime(void* commandQueueVoid)
     return sumOpts(lastUpscalerTime, lastRcasTime, lastOutputScalingTime);
 }
 
+UINT64 IFeature_Dx12::ScratchAllocationBytes(ID3D12Resource* resource) const
+{
+    if (!Device || !resource)
+        return 0;
+    const auto desc = resource->GetDesc();
+    const auto info = Device->GetResourceAllocationInfo(0, 1, &desc);
+    return info.SizeInBytes == UINT64_MAX ? 0 : info.SizeInBytes;
+}
+
 void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
 {
     if (Device == nullptr)
@@ -929,6 +938,24 @@ void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
     }
 
     constexpr UINT64 MiB = 1024ull * 1024ull;
+    if (!force)
+    {
+        UINT64 padBytes = 0, subrectBytes = 0;
+        for (const auto& copy : PadCopy)
+            if (copy)
+                padBytes += ScratchAllocationBytes(copy->Buffer());
+        for (const auto& copy : SubrectCopy)
+            if (copy)
+                subrectBytes += ScratchAllocationBytes(copy->Buffer());
+        const auto rcasBytes = RCAS ? ScratchAllocationBytes(RCAS->Buffer()) : 0;
+        const auto scalerBytes = OutputScaler ? ScratchAllocationBytes(OutputScaler->Buffer()) : 0;
+        const auto magnifierBytes = Magnifier ? ScratchAllocationBytes(Magnifier->Buffer()) : 0;
+        const auto backendBytes = BackendScratchAllocationBytes(local.Budget != 0 && local.CurrentUsage > local.Budget, now);
+        LOG_INFO("GTXLab scratch allocation KiB: rcas={} pad={} subrect={} scaler={} magnifier={} backend={} total={}",
+                 rcasBytes / 1024, padBytes / 1024, subrectBytes / 1024, scalerBytes / 1024,
+                 magnifierBytes / 1024, backendBytes / 1024,
+                 (rcasBytes + padBytes + subrectBytes + scalerBytes + magnifierBytes + backendBytes) / 1024);
+    }
     LOG_INFO("GTXLab SR memory: phase={} feature={:X} fg_output={} local={} budget={} over={} nonlocal={} nonlocal_valid={}",
              phase, reinterpret_cast<uintptr_t>(this), static_cast<int>(State::Instance().activeFgOutput),
              local.CurrentUsage / MiB, local.Budget / MiB,

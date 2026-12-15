@@ -93,7 +93,7 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
     if (!EnsureDataBuffer(groupCount + 1))
         return false;
 
-    ScopedGpuTime_Dx12 scopedGpuTime(MeasureGpuTime ? GpuTime.get() : nullptr, InCmdList);
+    ScopedGpuTime_Dx12 scopedGpuTime(OptionalGpuTimer(MeasureGpuTime), InCmdList);
 
     _counter++;
     _counter = _counter % AE_NUM_OF_HEAPS;
@@ -152,7 +152,7 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
     return true;
 }
 
-AE_Dx12::AE_Dx12(std::string InName, ID3D12Device* InDevice) : Shader_Dx12(InName, InDevice)
+AE_Dx12::AE_Dx12(std::string InName, ID3D12Device* InDevice) : Shader_Dx12(InName, InDevice, false)
 {
     if (InDevice == nullptr)
     {
