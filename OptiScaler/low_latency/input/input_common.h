@@ -132,6 +132,8 @@ class InputCommon
 
     // The time the output slept since the last call, 0 if it didn't
     static double take_sleep_ms() { return last_sleep_ms.exchange(0.0); }
+    // Non-destructive diagnostic; do not consume Dynamic MFG's measurement.
+    static double peek_sleep_ms() { return last_sleep_ms.load(); }
 
     static InputResult sleep(const InputContext& inputContext, IUnknown* pDevice,
                              std::optional<uint32_t> frame_id = std::nullopt);

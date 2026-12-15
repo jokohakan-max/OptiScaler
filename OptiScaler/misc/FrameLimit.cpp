@@ -61,7 +61,10 @@ float FrameLimit::targetFps()
     auto fpsLimit = Config::Instance()->FramerateLimit.value_or_default();
 
     if (auto fg = state.currentFG; fg != nullptr && fg->IsActive() && !fg->IsPaused() &&
-                                   state.activeFgOutput == FGOutput::XeFG && state.xefgDynamicCapFps > 0.0f &&
+                                   state.activeFgOutput == FGOutput::XeFG &&
+                                   Config::Instance()->FGXeFGDynamicMFG.value_or_default() &&
+                                   Config::Instance()->FGXeFGTargetAsCapDMFG.value_or_default() &&
+                                   !Config::Instance()->FGFollowsGame() && state.xefgDynamicCapFps > 0.0f &&
                                    (fpsLimit <= 0.0f || state.xefgDynamicCapFps < fpsLimit))
     {
         return state.xefgDynamicCapFps;

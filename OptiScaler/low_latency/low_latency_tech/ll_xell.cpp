@@ -112,11 +112,21 @@ void XeLL::set_sleep_mode(SleepMode* sleep_mode)
         xell_sleep_params.minimumIntervalUs != last_minimum_interval_us ||
         xell_sleep_params.bLowLatencyBoost != last_low_latency_boost)
     {
-        auto result = o_xellSetSleepMode(xell_context, &xell_sleep_params) == XELL_RESULT_SUCCESS;
-
-        last_low_latency_mode = xell_sleep_params.bLowLatencyMode;
-        last_minimum_interval_us = xell_sleep_params.minimumIntervalUs;
-        last_low_latency_boost = xell_sleep_params.bLowLatencyBoost;
+        const auto result = o_xellSetSleepMode(xell_context, &xell_sleep_params);
+        if (result == XELL_RESULT_SUCCESS)
+        {
+            last_low_latency_mode = xell_sleep_params.bLowLatencyMode;
+            last_minimum_interval_us = xell_sleep_params.minimumIntervalUs;
+            last_low_latency_boost = xell_sleep_params.bLowLatencyBoost;
+            LOG_INFO("GTXLab XeLL sleep mode: enabled={} interval_us={} boost={}",
+                     xell_sleep_params.bLowLatencyMode, xell_sleep_params.minimumIntervalUs,
+                     xell_sleep_params.bLowLatencyBoost);
+        }
+        else
+        {
+            // Do not mark a failed update as applied; a later update can retry it.
+            LOG_WARN("GTXLab XeLL sleep mode update failed: {}", static_cast<int>(result));
+        }
     }
 }
 

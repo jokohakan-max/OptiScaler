@@ -6,6 +6,8 @@
 
 #include <menu/menu_overlay_dx.h>
 #include <misc/DeferredRelease.h>
+#include <misc/FrameLimit.h>
+#include <low_latency/input/input_common.h>
 #include <resource_tracking/ResTrack_dx12.h>
 
 #include <magic_enum.hpp>
@@ -818,6 +820,12 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
              _timingSamples, source, gameCount ? _gameTimeSum / gameCount : 0.0, _gameTimeMax,
              optiCount ? _optiTimeSum / optiCount : 0.0, _optiTimeMax, selectedMs,
              _invalidGameTimes, _invalidOptiTimes, _timingFallbacks);
+    LOG_INFO("GTXLab pacing: configured_cap={:.2f} effective_cap={:.2f} dynamic={} target_as_cap={} dynamic_cap={:.2f} last_present_ms={:.3f} last_sleep_ms={:.3f} active_interpolations={}",
+             Config::Instance()->FramerateLimit.value_or_default(), FrameLimit::targetFps(),
+             Config::Instance()->FGXeFGDynamicMFG.value_or_default(),
+             Config::Instance()->FGXeFGTargetAsCapDMFG.value_or_default(),
+             State::Instance().xefgDynamicCapFps, State::Instance().lastFGPresentMs,
+             InputCommon::peek_sleep_ms(), _framesToInterpolate);
     _lastTimingReportMs = now;
     _timingSamples = _timingFallbacks = _invalidGameTimes = _invalidOptiTimes = 0;
     _gameTimeSum = _optiTimeSum = _gameTimeMax = _optiTimeMax = 0.0;
@@ -846,7 +854,10 @@ bool XeFG_Dx12::Dispatch()
         velocityReady == ready.end() || !velocityReady->second)
     {
         _resetAfterMissingInputs = true;
-        LOG_WARN("Depth or Velocity is not ready, skipping");
+        LOG_WARN("Depth or Velocity is not ready, pausing XeFG until fresh frame data");
+        State::Instance().fgChanged = true;
+        UpdateTarget();
+        Deactivate();
         return false;
     }
 
@@ -914,7 +925,8 @@ bool XeFG_Dx12::Dispatch()
 
             auto intResult = XeFGProxy::SetNumInterpolatedFrames()(_swapChainContext, targetCount);
 
-            _framesToInterpolate = targetCount;
+            if (intResult == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+                _framesToInterpolate = targetCount;
 
             if (intResult != XEFG_SWAPCHAIN_RESULT_SUCCESS)
             {
@@ -1193,6 +1205,7 @@ bool XeFG_Dx12::Dispatch()
             state.fgChanged = true;
             UpdateTarget();
             Deactivate();
+            return false;
         }
     }
 
