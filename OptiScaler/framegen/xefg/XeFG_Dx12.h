@@ -38,6 +38,18 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     LUID _memoryBudgetAdapterLuid {};
     void SampleMemoryBudget();
 
+    // One bounded recovery attempt per transition episode. Present/Dispatch path only.
+    uint64_t _recoveryEpoch = 0;
+    ULONGLONG _recoveryStartedMs = 0, _recoveryReadyMs = 0, _recoveryAttemptMs = 0;
+    ULONGLONG _recoveryMemoryMs = 0;
+    UINT64 _recoveryOverBytes = 0;
+    double _recoveryBaselineMs = 0.0, _recoveryBeforeMs = 0.0;
+    unsigned _recoverySlowWindows = 0;
+    bool _recoveryRequested = false, _recoveryAttempted = false, _recoveryReported = false;
+    void ObserveRecoveryTransition();
+    void ObserveRecoveryWindow(double meanMs, bool valid);
+    bool TryPerformanceRecovery();
+
     // Explicit XeFG copies only; the SDK's internal copies are not visible here.
     std::atomic<unsigned> _explicitCopyReuses { 0 };
     std::atomic<unsigned> _explicitCopyAllocations { 0 };
