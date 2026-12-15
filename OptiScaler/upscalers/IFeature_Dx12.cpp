@@ -41,8 +41,26 @@ void IFeature_Dx12::ForwardBarrier(ID3D12GraphicsCommandList* InCommandList, ID3
 
 void IFeature_Dx12::RestoreBarriers(ID3D12GraphicsCommandList* InCommandList)
 {
+    // Submit consecutive restore transitions together, retaining reverse order.
+    // No dispatch or other GPU operation occurs between these transitions.
+    std::array<D3D12_RESOURCE_BARRIER, 16> batch {};
+    UINT count = 0;
     for (const auto& [resource, before, after] : _barrierTransitions | std::views::reverse)
-        ResourceBarrier(InCommandList, resource, after, before);
+    {
+        auto& barrier = batch[count++];
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition.pResource = resource;
+        barrier.Transition.StateBefore = after;
+        barrier.Transition.StateAfter = before;
+        barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        if (count == batch.size())
+        {
+            InCommandList->ResourceBarrier(count, batch.data());
+            count = 0;
+        }
+    }
+    if (count != 0)
+        InCommandList->ResourceBarrier(count, batch.data());
 
     _barrierTransitions.clear();
 }

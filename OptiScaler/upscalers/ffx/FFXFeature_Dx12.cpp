@@ -247,8 +247,10 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, (void**) &paramReactiveMask2);
 
     // Integer masks can't be read as float, like the game didn't pass them
+    // FFX inputs can alias the reactive and bias masks. Validate the resource once.
+    const bool sharedMask = paramReactiveMask == paramReactiveMask2;
     paramReactiveMask = MaskInput(paramReactiveMask);
-    paramReactiveMask2 = MaskInput(paramReactiveMask2);
+    paramReactiveMask2 = sharedMask ? paramReactiveMask : MaskInput(paramReactiveMask2);
 
     if (!Config::Instance()->DisableReactiveMask.value_or(paramReactiveMask == nullptr &&
                                                           paramReactiveMask2 == nullptr))
@@ -497,8 +499,9 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
     if (_customAutoExposure)
     {
+        // The enclosing upscaler timer already measures exposure; skip nested query/resolve.
         if (_autoExposure->Dispatch(InCommandList, paramColor, params.renderSize.width, params.renderSize.height,
-                                    params.preExposure, params.frameTimeDelta / 1000.0f, params.reset))
+                                    params.preExposure, params.frameTimeDelta / 1000.0f, params.reset, false))
         {
             params.exposure = ffxApiGetResourceDX12(_autoExposure->Exposure(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
         }

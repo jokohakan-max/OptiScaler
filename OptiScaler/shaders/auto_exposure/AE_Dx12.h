@@ -39,7 +39,8 @@ class AE_Dx12 : public Shader_Dx12
   public:
     // Leaves Exposure() in NON_PIXEL_SHADER_RESOURCE
     bool Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InColor, uint32_t InRenderWidth,
-                  uint32_t InRenderHeight, float InPreExposure, float InDeltaTimeSeconds, bool InReset);
+                  uint32_t InRenderHeight, float InPreExposure, float InDeltaTimeSeconds, bool InReset,
+                  bool MeasureGpuTime = true);
 
     ID3D12Resource* Exposure() { return _exposure; }
 

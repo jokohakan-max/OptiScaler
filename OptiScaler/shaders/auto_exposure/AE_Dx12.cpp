@@ -77,7 +77,8 @@ bool AE_Dx12::EnsureDataBuffer(uint32_t InElements)
 }
 
 bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InColor, uint32_t InRenderWidth,
-                       uint32_t InRenderHeight, float InPreExposure, float InDeltaTimeSeconds, bool InReset)
+                       uint32_t InRenderHeight, float InPreExposure, float InDeltaTimeSeconds, bool InReset,
+                       bool MeasureGpuTime)
 {
     if (!_init || _device == nullptr || InCmdList == nullptr || InColor == nullptr || InRenderWidth == 0 ||
         InRenderHeight == 0)
@@ -92,7 +93,7 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
     if (!EnsureDataBuffer(groupCount + 1))
         return false;
 
-    ScopedGpuTime_Dx12 scopedGpuTime(GpuTime.get(), InCmdList);
+    ScopedGpuTime_Dx12 scopedGpuTime(MeasureGpuTime ? GpuTime.get() : nullptr, InCmdList);
 
     _counter++;
     _counter = _counter % AE_NUM_OF_HEAPS;
