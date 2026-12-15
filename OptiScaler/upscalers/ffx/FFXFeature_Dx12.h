@@ -15,6 +15,11 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
 
     std::unique_ptr<ColorClamp_Dx12> _colorClamp;
     ULONGLONG _lastColorClampUseMs = 0;
+    bool _compactClampUsed = false;
+    bool _compactClampPrevious = false;
+    bool _clampLayoutInitialized = false;
+    uint64_t _lastClampSourceWidth = 0;
+    uint32_t _lastClampSourceHeight = 0, _lastClampWidth = 0, _lastClampHeight = 0;
 
     // Custom upscaler dll, nullptr for the regular FFX ones
     CustomFfxModule* _customUpscaler = nullptr;
@@ -25,7 +30,8 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
     NVSDK_NGX_Parameter* SetParameters(NVSDK_NGX_Parameter* InParameters);
 
     // Clamped copy of the color for FSR 4 models that can't handle non finite input, the color itself otherwise
-    ID3D12Resource* ClampColorInput(ID3D12GraphicsCommandList* InCommandList, ID3D12Resource* InColor);
+    ID3D12Resource* ClampColorInput(ID3D12GraphicsCommandList* InCommandList, ID3D12Resource* InColor,
+                                     uint32_t renderWidth, uint32_t renderHeight);
 
   protected:
     bool InitFFX(const NVSDK_NGX_Parameter* InParameters);

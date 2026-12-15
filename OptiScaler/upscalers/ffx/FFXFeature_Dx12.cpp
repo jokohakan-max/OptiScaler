@@ -124,7 +124,11 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         }
 
         paramColor = SubrectInput(InCommandList, paramColor, SubrectSlot::Color);
-        paramColor = ClampColorInput(InCommandList, paramColor);
+        paramColor = ClampColorInput(InCommandList, paramColor, params.renderSize.width, params.renderSize.height);
+        if (_clampLayoutInitialized && _compactClampPrevious != _compactClampUsed)
+            params.reset = true;
+        _compactClampPrevious = _compactClampUsed;
+        _clampLayoutInitialized = true;
         params.color = ffxApiGetResourceDX12(paramColor, FFX_API_RESOURCE_STATE_COMPUTE_READ);
     }
     else
@@ -518,6 +522,15 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     {
         LOG_ERROR("_dispatch error: {0}", FfxApiProxy::ReturnCodeToString(result));
 
+        if (_compactClampUsed)
+        {
+            // Do not dispatch the provider twice into the same command list. Recreate normally
+            // with the original full-size clamp on the next frame if the provider rejected this layout.
+            cfg.GTXLabCompactColorClamp.set_volatile_value(false);
+            State::Instance().changeBackend[Handle()->Id] = true;
+            LOG_WARN("GTXLab: compact clamp dispatch rejected, reverting to full-size clamp");
+        }
+
         if (result == FFX_API_RETURN_ERROR_RUNTIME_ERROR)
         {
             LOG_WARN("Trying to recover by recreating the feature");
@@ -550,9 +563,12 @@ UINT64 FFXFeatureDx12::BackendScratchAllocationBytes(bool memoryPressure, ULONGL
     return bytes;
 }
 
-ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCommandList, ID3D12Resource* InColor)
+ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCommandList, ID3D12Resource* InColor,
+                                                uint32_t renderWidth, uint32_t renderHeight)
 {
-    if (Version().major < 4 || !ColorClamp_Dx12::NeedsClamp(InColor->GetDesc().Format))
+    _compactClampUsed = false;
+    const auto sourceDesc = InColor->GetDesc();
+    if (Version().major < 4 || !ColorClamp_Dx12::NeedsClamp(sourceDesc.Format))
         return InColor;
 
     // Only FP8 is known to handle +Inf, an unknown model gets the clamp too
@@ -563,10 +579,52 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
     if (_colorClamp == nullptr)
         _colorClamp = std::make_unique<ColorClamp_Dx12>("ColorClamp", Device);
 
-    if (!_colorClamp->IsInit() ||
-        !_colorClamp->CreateBufferResource(Device, InColor, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
-    {
+    if (!_colorClamp->IsInit())
         return InColor;
+
+    const auto& cfg = *Config::Instance();
+    // Only fixed, origin-aligned render regions with our own exposure pass are eligible.
+    // Preserve the input's actual pixel values, format conversion, renderSize and upscaleSize.
+    // The entire compact destination is written; no uninitialized padding is exposed to the SDK.
+    const bool compact = cfg.GTXLabCompactColorClamp.value_or_default() && _customAutoExposure &&
+                         !DynamicResolution() && !cfg.FsrDebugView.value_or_default() &&
+                         !cfg.OutputScalingEnabled.value_or_default() &&
+                         !cfg.FsrNonLinearColorSpace.value_or_default() &&
+                         !cfg.FsrNonLinearSRGB.value_or_default() && !cfg.FsrNonLinearPQ.value_or_default() &&
+                         !GetSubrect(SubrectSlot::Color).HasOffset() &&
+                         sourceDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+                         sourceDesc.DepthOrArraySize == 1 && sourceDesc.SampleDesc.Count == 1 &&
+                         renderWidth != 0 && renderHeight != 0 && renderWidth % 16 == 0 && renderHeight % 16 == 0 &&
+                         renderWidth <= sourceDesc.Width && renderHeight <= sourceDesc.Height &&
+                         renderWidth <= _contextDesc.maxRenderSize.width && renderHeight <= _contextDesc.maxRenderSize.height &&
+                         (renderWidth < sourceDesc.Width || renderHeight < sourceDesc.Height);
+
+    bool created = false;
+    if (compact)
+    {
+        created = _colorClamp->CreateBufferResource(Device, InColor, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                                    renderWidth, renderHeight);
+        _compactClampUsed = created;
+        if (!created)
+        {
+            Config::Instance()->GTXLabCompactColorClamp.set_volatile_value(false);
+            LOG_WARN("GTXLab: compact clamp allocation failed, using full-size clamp");
+        }
+    }
+    if (!created && !_colorClamp->CreateBufferResource(Device, InColor, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+        return InColor;
+
+    const auto destDesc = _colorClamp->Buffer()->GetDesc();
+    if (_lastClampSourceWidth != sourceDesc.Width || _lastClampSourceHeight != sourceDesc.Height ||
+        _lastClampWidth != destDesc.Width || _lastClampHeight != destDesc.Height)
+    {
+        LOG_INFO("GTXLab color clamp: source={}x{} active={}x{} destination={}x{} compact={}",
+                 sourceDesc.Width, sourceDesc.Height, renderWidth, renderHeight,
+                 destDesc.Width, destDesc.Height, _compactClampUsed);
+        _lastClampSourceWidth = sourceDesc.Width;
+        _lastClampSourceHeight = sourceDesc.Height;
+        _lastClampWidth = static_cast<uint32_t>(destDesc.Width);
+        _lastClampHeight = destDesc.Height;
     }
 
     _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -574,7 +632,10 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
     // GTXLab: EvaluateInternal is already covered by UpscalerTime. Avoid
     // a nested timestamp pair and resolve that has no separate reader here.
     if (!_colorClamp->Dispatch(InCommandList, InColor, false))
+    {
+        _compactClampUsed = false;
         return InColor;
+    }
 
     _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 

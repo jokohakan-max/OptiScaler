@@ -314,6 +314,7 @@ bool Config::Reload(std::filesystem::path iniPath)
             FsrAccAddPerFrame.set_from_config(readFloat("FSR", "AccAddPerFrame"));
             FsrMinDisOccAcc.set_from_config(readFloat("FSR", "MinDisOccAcc"));
             FsrDebugView.set_from_config(readBool("FSR", "DebugView"));
+            GTXLabCompactColorClamp.set_from_config(readBool("FSR", "GTXLabCompactColorClamp"));
             FfxUpscalerIndex.set_from_config(readInt("FSR", "UpscalerIndex"));
 
             // Custom upscalers have a section named after their folder
@@ -1659,6 +1660,8 @@ bool Config::SaveIni()
         ini.SetValue("FSR", "AccAddPerFrame", GetFloatValue(Instance()->FsrAccAddPerFrame.value_for_config()).c_str());
         ini.SetValue("FSR", "MinDisOccAcc", GetFloatValue(Instance()->FsrMinDisOccAcc.value_for_config()).c_str());
         ini.SetValue("FSR", "DebugView", GetBoolValue(Instance()->FsrDebugView.value_for_config()).c_str());
+        ini.SetValue("FSR", "GTXLabCompactColorClamp",
+                     GetBoolValue(Instance()->GTXLabCompactColorClamp.value_for_config()).c_str());
         ini.SetValue("FSR", "UpscalerIndex", GetIntValue(Instance()->FfxUpscalerIndex.value_for_config()).c_str());
 
         {

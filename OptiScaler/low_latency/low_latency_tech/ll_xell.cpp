@@ -54,7 +54,11 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback)
         {
             _lastSuccessfulSleepFrame.store(UINT64_MAX, std::memory_order_relaxed);
             if (stats.failures == 0)
+            {
                 stats.firstFailure = static_cast<int>(result);
+                LOG_INFO("GTXLab XeLL failed call: result={} requested={} simulation={} sleep_last={} fallback={}",
+                         static_cast<int>(result), frame_id, simulation_start_last_id, sleep_last_id, fallback);
+            }
             stats.lastFailure = static_cast<int>(result);
             ++stats.failures;
         }

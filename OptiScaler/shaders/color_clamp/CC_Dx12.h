@@ -23,8 +23,9 @@ class ColorClamp_Dx12 : public Shader_Dx12
     UINT InNumThreadsY = 16;
 
   public:
-    // Same size as InSource, always RGBA16F, which holds every clamped value exactly
-    bool CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InSource, D3D12_RESOURCE_STATES InState);
+    // Same size as InSource by default, or an explicit origin-aligned extent. Always RGBA16F.
+    bool CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InSource, D3D12_RESOURCE_STATES InState,
+                              uint32_t width = 0, uint32_t height = 0);
     void SetBufferState(ID3D12GraphicsCommandList* InCommandList, D3D12_RESOURCE_STATES InState);
 
     // InResource has to be readable by compute shaders, the buffer has to be in UNORDERED_ACCESS

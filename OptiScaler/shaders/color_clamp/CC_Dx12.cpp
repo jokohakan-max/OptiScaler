@@ -5,11 +5,11 @@
 #include "precompile/color_clamp_Shader.h"
 
 bool ColorClamp_Dx12::CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InSource,
-                                           D3D12_RESOURCE_STATES InState)
+                                           D3D12_RESOURCE_STATES InState, uint32_t width, uint32_t height)
 {
     auto oldBuffer = _buffer;
     auto result = Shader_Dx12::CreateBufferResource(InDevice, InSource, InState, &_buffer,
-                                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, 0, 0,
+                                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, width, height,
                                                     DXGI_FORMAT_R16G16B16A16_FLOAT);
 
     if (result && _buffer != oldBuffer)
