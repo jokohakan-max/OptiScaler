@@ -119,8 +119,7 @@ void XeLL::set_sleep_mode(SleepMode* sleep_mode)
             last_minimum_interval_us = xell_sleep_params.minimumIntervalUs;
             last_low_latency_boost = xell_sleep_params.bLowLatencyBoost;
             LOG_INFO("GTXLab XeLL sleep mode: enabled={} interval_us={} boost={}",
-                     xell_sleep_params.bLowLatencyMode, xell_sleep_params.minimumIntervalUs,
-                     xell_sleep_params.bLowLatencyBoost);
+                     last_low_latency_mode, last_minimum_interval_us, last_low_latency_boost);
         }
         else
         {
