@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 #include <misc/FrameLimit.h>
 #include <chrono>
+#include <thread>
 
 void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
 {
@@ -23,22 +24,27 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         unsigned duplicates = 0;
         unsigned failures = 0;
         unsigned invalidRetriesSuppressed = 0;
+        unsigned cappedRetriesSuppressed = 0;
         int firstFailure = 0, lastFailure = 0;
         double totalMs = 0.0;
         double maxMs = 0.0;
     };
     // Calls can originate from different game threads. Keep diagnostic accumulators thread-local.
     static thread_local SleepStats stats;
+    const auto intervalUs = last_minimum_interval_us.load(std::memory_order_relaxed);
+    const bool uncappedByOpti = FrameLimit::targetFps() <= 0.0f;
     const bool deduplicate = Config::Instance()->GTXLabXeLLDeduplicateSleep.value_or_default() &&
-                             forced_mode && frame_id != 0 && last_minimum_interval_us == 0 &&
-                             FrameLimit::targetFps() <= 0.0f;
+                             forced_mode && frame_id != 0 && intervalUs == 0 && uncappedByOpti;
 
     // Reflex has no explicit sleep frame ID; our inferred ID can remain stale across transitions.
     // Retry a rejected inferred ID at least every 100 ms, or immediately once the ID changes.
-    // Do not skip explicit IDs, fallback sleeps, successful waits or external FPS caps.
+    // Only suppress repeats of an SDK-rejected ID. For short game pacing intervals,
+    // replace the rejected wait with a bounded software wait, never skip a successful SDK wait.
+    const bool cappedGuard = Config::Instance()->GTXLabXeLLCappedInvalidRetryGuard.value_or_default() &&
+                             intervalUs > 0 && intervalUs <= 10000 && uncappedByOpti;
     const bool guard = Config::Instance()->GTXLabXeLLInvalidRetryGuard.value_or_default() &&
-                       forced_mode && inferred && !fallback && frame_id != 0 &&
-                       last_minimum_interval_us == 0 && FrameLimit::targetFps() <= 0.0f;
+                       forced_mode && inferred && !fallback && frame_id != 0 && uncappedByOpti &&
+                       (intervalUs == 0 || cappedGuard);
     const auto invalidTicket = _invalidInferredRetry.load(std::memory_order_relaxed);
     const auto tick = GetTickCount();
     const bool suppressInvalidRetry = guard && invalidTicket != 0 &&
@@ -48,6 +54,12 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
     if (suppressInvalidRetry)
     {
         ++stats.invalidRetriesSuppressed;
+        if (cappedGuard && last_minimum_interval_us.load(std::memory_order_relaxed) == intervalUs &&
+            _invalidInferredRetry.load(std::memory_order_relaxed) == invalidTicket)
+        {
+            ++stats.cappedRetriesSuppressed;
+            std::this_thread::sleep_for(std::chrono::microseconds(intervalUs));
+        }
     }
     else if (deduplicate && _lastSuccessfulSleepFrame.load(std::memory_order_relaxed) == frame_id)
     {
@@ -97,10 +109,13 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         if (stats.failures != 0)
             LOG_INFO("GTXLab XeLL failure codes: first={} last={} count={} frame={} forced={} interval_us={}",
                      stats.firstFailure, stats.lastFailure, stats.failures, frame_id, forced_mode,
-                     last_minimum_interval_us);
+                     intervalUs);
         if (stats.invalidRetriesSuppressed)
             LOG_INFO("GTXLab XeLL invalid retry guard: suppressed={} last_frame={}",
                      stats.invalidRetriesSuppressed, frame_id);
+        if (stats.cappedRetriesSuppressed)
+            LOG_INFO("GTXLab XeLL capped retry guard: suppressed={} interval_us={}",
+                     stats.cappedRetriesSuppressed, intervalUs);
         stats = SleepStats {};
     }
 }
@@ -213,7 +228,7 @@ void XeLL::set_sleep_mode(SleepMode* sleep_mode)
             last_minimum_interval_us = xell_sleep_params.minimumIntervalUs;
             last_low_latency_boost = xell_sleep_params.bLowLatencyBoost;
             LOG_INFO("GTXLab XeLL sleep mode: enabled={} interval_us={} boost={}",
-                     last_low_latency_mode, last_minimum_interval_us, last_low_latency_boost);
+                     last_low_latency_mode, last_minimum_interval_us.load(), last_low_latency_boost);
         }
         else
         {

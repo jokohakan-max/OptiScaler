@@ -1898,6 +1898,11 @@ bool RitEnabled()
            !Config::Instance()->UESpoofIntelAtomics64.value_or_default() && !State::Instance().isShuttingDown;
 }
 
+bool RitDetailedEnabled()
+{
+    return RitEnabled() && Config::Instance()->GTXLabRITDetailedHeaps.value_or_default();
+}
+
 // Attribute the immediate caller's mapped module, not the ultimate owner.
 // The thread-local cache avoids repeatedly resolving the same caller's image.
 size_t RitSource(const void* caller)
@@ -2276,7 +2281,8 @@ void D3D12Hooks::ReportResourceIntelligence(uint64_t localBytes, uint64_t budget
     LOG_INFO("GTXLab RIT summary: live_MiB={} tracked={} observed={} small={} unknown={} notifier_failed={} capped={} local_MiB={} budget_MiB={} nonlocal_MiB={}",
              total / MiB, ritRecords.load(), ritObserved.load(), ritSmall.load(), ritUnknown.load(), ritFailed.load(),
              ritCapped.load(), localBytes / MiB, budgetBytes / MiB, nonlocalBytes / MiB);
-    RitReportHeapDetails();
+    if (RitDetailedEnabled())
+        RitReportHeapDetails();
 }
 
 VALIDATE_HOOK(hkCreateCommittedResource, PFN_CreateCommittedResource)
@@ -2325,7 +2331,8 @@ static HRESULT hkCreateHeap(ID3D12Device* device, const D3D12_HEAP_DESC* desc, R
     if (ritScope.outer && SUCCEEDED(result) && desc && heap && *heap && RitEnabled())
     {
         RitRegister(static_cast<IUnknown*>(*heap), desc->SizeInBytes, 4, desc->Properties.Type, caller);
-        RitRegisterHeapDetail(static_cast<IUnknown*>(*heap), *desc, caller);
+        if (RitDetailedEnabled())
+            RitRegisterHeapDetail(static_cast<IUnknown*>(*heap), *desc, caller);
     }
     return result;
 }
@@ -2359,7 +2366,7 @@ static HRESULT hkCreatePlacedResource(ID3D12Device* device, ID3D12Heap* pHeap, U
 
     const auto result = o_CreatePlacedResource(device, pHeap, HeapOffset, pDesc, InitialState, pOptimizedClearValue,
                                                 riid, ppvResource);
-    if (ritScope.outer && SUCCEEDED(result) && ppvResource && *ppvResource && RitEnabled())
+    if (ritScope.outer && SUCCEEDED(result) && ppvResource && *ppvResource && RitDetailedEnabled())
         RitRegisterPlaced(device, pHeap, HeapOffset, pDesc, static_cast<IUnknown*>(*ppvResource));
     return result;
 }
@@ -2865,7 +2872,7 @@ static void HookToDevice(ID3D12Device* InDevice)
     o_GetResourceAllocationInfo = ueSpoof ? (PFN_GetResourceAllocationInfo) pVTable[25] : nullptr;
     o_CreateCommittedResource = (ueSpoof || rit) ? (PFN_CreateCommittedResource) pVTable[27] : nullptr;
     o_CreateHeap = rit ? (PFN_CreateHeap) pVTable[28] : nullptr;
-    o_CreatePlacedResource = (ueSpoof || rit) ? (PFN_CreatePlacedResource) pVTable[29] : nullptr;
+    o_CreatePlacedResource = (ueSpoof || RitDetailedEnabled()) ? (PFN_CreatePlacedResource) pVTable[29] : nullptr;
 
     ID3D12Device1* device12_1 = nullptr;
     if (realDevice)

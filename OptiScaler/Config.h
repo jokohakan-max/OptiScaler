@@ -794,6 +794,8 @@ class Config
     CustomOptional<bool> GTXLabXeFGFreshPresentGuard { true };
     CustomOptional<bool> GTXLabXeFGUpscalerTransitionGuard { true };
     CustomOptional<bool> GTXLabResourceIntelligenceTracker { true };
+    CustomOptional<bool> GTXLabRITDetailedHeaps { false };
+    CustomOptional<bool> GTXLabXeLLCappedInvalidRetryGuard { true };
     CustomOptional<bool> FN_ForceLatencyFlex { false };
     CustomOptional<LFXMode> FN_LatencyFlexMode { LFXMode::Conservative };
     CustomOptional<ForceReflex> FN_ForceReflex { ForceReflex::InGame };

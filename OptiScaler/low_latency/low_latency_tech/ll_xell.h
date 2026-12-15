@@ -20,7 +20,7 @@ class XeLL : public LowLatencyTech
 
     // The sleep mode last sent to this context, the first one always goes out
     uint32_t last_low_latency_mode = UINT32_MAX;
-    uint32_t last_minimum_interval_us = UINT32_MAX;
+    std::atomic<uint32_t> last_minimum_interval_us { UINT32_MAX };
     uint32_t last_low_latency_boost = UINT32_MAX;
 
     // XeFG's own context next to a Reflex or AntiLag 2 output: it gets the game's markers and never sleeps

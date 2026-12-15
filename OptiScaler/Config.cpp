@@ -789,6 +789,8 @@ bool Config::Reload(std::filesystem::path iniPath)
             GTXLabXeFGFreshPresentGuard.set_from_config(readBool("fakenvapi", "GTXLabXeFGFreshPresentGuard"));
             GTXLabXeFGUpscalerTransitionGuard.set_from_config(readBool("fakenvapi", "GTXLabXeFGUpscalerTransitionGuard"));
             GTXLabResourceIntelligenceTracker.set_from_config(readBool("fakenvapi", "GTXLabResourceIntelligenceTracker"));
+            GTXLabRITDetailedHeaps.set_from_config(readBool("fakenvapi", "GTXLabRITDetailedHeaps"));
+            GTXLabXeLLCappedInvalidRetryGuard.set_from_config(readBool("fakenvapi", "GTXLabXeLLCappedInvalidRetryGuard"));
             FN_ForceLatencyFlex.set_from_config(readBool("fakenvapi", "ForceLatencyFlex"));
 
             if (auto v = readEnum<LFXMode>("fakenvapi", "LatencyFlexMode"))
@@ -2084,6 +2086,10 @@ bool Config::SaveIni()
                      GetBoolValue(Instance()->GTXLabXeFGUpscalerTransitionGuard.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "GTXLabResourceIntelligenceTracker",
                      GetBoolValue(Instance()->GTXLabResourceIntelligenceTracker.value_for_config()).c_str());
+        ini.SetValue("fakenvapi", "GTXLabRITDetailedHeaps",
+                     GetBoolValue(Instance()->GTXLabRITDetailedHeaps.value_for_config()).c_str());
+        ini.SetValue("fakenvapi", "GTXLabXeLLCappedInvalidRetryGuard",
+                     GetBoolValue(Instance()->GTXLabXeLLCappedInvalidRetryGuard.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "ForceLatencyFlex",
                      GetBoolValue(Instance()->FN_ForceLatencyFlex.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "LatencyFlexMode",
