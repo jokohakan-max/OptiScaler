@@ -10,6 +10,7 @@
 #include "IFeature_Dx12.h"
 #include "State.h"
 #include <misc/DeferredRelease.h>
+#include <hooks/D3D12_Hooks.h>
 #include <proxies/Dxgi_Proxy.h>
 #include <shaders/resource_copy/RC_Common.h>
 
@@ -938,6 +939,9 @@ void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
     }
 
     constexpr UINT64 MiB = 1024ull * 1024ull;
+    if (!force)
+        D3D12Hooks::ReportResourceIntelligence(local.CurrentUsage, local.Budget,
+                                               SUCCEEDED(hrNonlocal) ? nonlocal.CurrentUsage : 0ull);
     if (!force)
     {
         UINT64 padBytes = 0, subrectBytes = 0;

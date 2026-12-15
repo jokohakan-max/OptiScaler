@@ -37,6 +37,9 @@
 #include <atomic>
 #include <memory>
 #include <type_traits>
+#include <new>
+#include <cwchar>
+#include <psapi.h>
 
 #pragma intrinsic(_ReturnAddress)
 
@@ -45,6 +48,7 @@ using PFN_CreateSampler = rewrite_signature<decltype(&ID3D12Device::CreateSample
 using PFN_CreateSampler2 = rewrite_signature<decltype(&ID3D12Device11::CreateSampler2)>::type;
 using PFN_CreateCommittedResource = rewrite_signature<decltype(&ID3D12Device::CreateCommittedResource)>::type;
 using PFN_CreatePlacedResource = rewrite_signature<decltype(&ID3D12Device::CreatePlacedResource)>::type;
+using PFN_CreateHeap = rewrite_signature<decltype(&ID3D12Device::CreateHeap)>::type;
 using PFN_SetResidencyPriority = rewrite_signature<decltype(&ID3D12Device1::SetResidencyPriority)>::type;
 using PFN_CreateRootSignature = rewrite_signature<decltype(&ID3D12Device::CreateRootSignature)>::type;
 using PFN_CreateComputePipelineState = rewrite_signature<decltype(&ID3D12Device::CreateComputePipelineState)>::type;
@@ -73,6 +77,7 @@ static PFN_CreateRenderTargetView o_CreateRenderTargetView = nullptr;
 static PFN_CheckFeatureSupport o_CheckFeatureSupport = nullptr;
 static PFN_CreateCommittedResource o_CreateCommittedResource = nullptr;
 static PFN_CreatePlacedResource o_CreatePlacedResource = nullptr;
+static PFN_CreateHeap o_CreateHeap = nullptr;
 static PFN_SetResidencyPriority o_SetResidencyPriority = nullptr;
 static PFN_GetResourceAllocationInfo o_GetResourceAllocationInfo = nullptr;
 static PFN_CreateRootSignature o_CreateRootSignature = nullptr;
@@ -1851,6 +1856,202 @@ static HRESULT hkCheckFeatureSupport(ID3D12Device* device, D3D12_FEATURE Feature
     return result;
 }
 
+
+namespace
+{
+// Resource Intelligence Tracker: estimates live allocation bytes, not physical residency.
+// Fixed buckets, bounded registrations, no ownership of GPU resources.
+constexpr uint64_t RitMinBytes = 256ull * 1024;
+constexpr uint32_t RitMaxRecords = 16384;
+constexpr size_t RitSources = 6, RitKinds = 5, RitHeaps = 3;
+constexpr const char* RitSourceNames[RitSources] = { "game", "fsr", "xefg", "opti", "runtime", "other" };
+constexpr const char* RitKindNames[RitKinds] = { "texture", "rt_depth", "uav_texture", "buffer", "explicit_heap" };
+constexpr const char* RitHeapNames[RitHeaps] = { "default", "upload_readback", "custom_other" };
+
+struct RitBucket
+{
+    std::atomic<uint64_t> liveBytes { 0 }, createdBytes { 0 }, destroyedBytes { 0 };
+    std::atomic<uint64_t> liveCount { 0 }, createdCount { 0 }, destroyedCount { 0 };
+};
+struct RitRecord
+{
+    RitBucket* bucket;
+    uint64_t bytes;
+};
+RitBucket ritBuckets[RitSources][RitKinds][RitHeaps];
+std::atomic<uint32_t> ritRecords { 0 };
+std::atomic<uint64_t> ritObserved { 0 }, ritSmall { 0 }, ritUnknown { 0 }, ritFailed { 0 }, ritCapped { 0 };
+std::atomic<uint64_t> ritLastReport { 0 };
+thread_local unsigned ritCreateDepth = 0;
+
+struct RitCreateScope
+{
+    bool outer = ritCreateDepth++ == 0;
+    ~RitCreateScope() { --ritCreateDepth; }
+};
+
+bool RitEnabled()
+{
+    return Config::Instance()->GTXLabResourceIntelligenceTracker.value_or_default() &&
+           !Config::Instance()->UESpoofIntelAtomics64.value_or_default() && !State::Instance().isShuttingDown;
+}
+
+// Attribute the immediate caller's mapped module, not the ultimate owner.
+// The thread-local cache avoids repeatedly resolving the same caller's image.
+size_t RitSource(const void* caller)
+{
+    MEMORY_BASIC_INFORMATION info {};
+    if (!VirtualQuery(caller, &info, sizeof(info)) || !info.AllocationBase)
+        return 5;
+    static const void* game = GetModuleHandleW(nullptr);
+    static const void* self = []()
+    {
+        MEMORY_BASIC_INFORMATION own {};
+        VirtualQuery(reinterpret_cast<const void*>(&RitEnabled), &own, sizeof(own));
+        return own.AllocationBase;
+    }();
+    if (info.AllocationBase == game)
+        return 0;
+    if (info.AllocationBase == self)
+        return 3;
+
+    static thread_local const void* lastBase = nullptr;
+    static thread_local size_t lastSource = 5;
+    if (info.AllocationBase == lastBase)
+        return lastSource;
+
+    wchar_t path[1024] {};
+    K32GetMappedFileNameW(GetCurrentProcess(), info.AllocationBase, path, static_cast<DWORD>(std::size(path) - 1));
+    for (auto& ch : path)
+        if (ch >= L'A' && ch <= L'Z')
+            ch += L'a' - L'A';
+    const auto* name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    size_t source = 5;
+    if (wcsstr(name, L"xess_fg") || wcsstr(name, L"xefg") || wcsstr(name, L"mfgunlocker"))
+        source = 2;
+    else if (wcsstr(name, L"ffx") || wcsstr(name, L"fsr") || wcsstr(name, L"fidelityfx") || wcsstr(name, L"cyboman"))
+        source = 1;
+    else if (wcsstr(name, L"d3d12") || wcsstr(name, L"dxgi") || wcsstr(name, L"nvwgf") || wcsstr(name, L"nvldum"))
+        source = 4;
+    lastBase = info.AllocationBase;
+    lastSource = source;
+    return source;
+}
+
+void __stdcall RitDestroyed(void* data)
+{
+    auto* record = static_cast<RitRecord*>(data);
+    auto& bucket = *record->bucket;
+    bucket.liveBytes.fetch_sub(record->bytes, std::memory_order_relaxed);
+    bucket.liveCount.fetch_sub(1, std::memory_order_relaxed);
+    bucket.destroyedBytes.fetch_add(record->bytes, std::memory_order_relaxed);
+    bucket.destroyedCount.fetch_add(1, std::memory_order_relaxed);
+    ritRecords.fetch_sub(1, std::memory_order_relaxed);
+    delete record;
+}
+
+void RitRegister(IUnknown* object, uint64_t bytes, size_t kind, D3D12_HEAP_TYPE heapType, const void* caller)
+{
+    ritObserved.fetch_add(1, std::memory_order_relaxed);
+    if (!bytes || bytes == UINT64_MAX)
+    {
+        ritUnknown.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (bytes < RitMinBytes)
+    {
+        ritSmall.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+
+    if (ritRecords.fetch_add(1, std::memory_order_relaxed) >= RitMaxRecords)
+    {
+        ritRecords.fetch_sub(1, std::memory_order_relaxed);
+        ritCapped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+
+    const size_t heap = heapType == D3D12_HEAP_TYPE_DEFAULT ? 0 :
+                        (heapType == D3D12_HEAP_TYPE_UPLOAD || heapType == D3D12_HEAP_TYPE_READBACK) ? 1 : 2;
+    auto& bucket = ritBuckets[RitSource(caller)][kind][heap];
+    auto* record = new (std::nothrow) RitRecord { &bucket, bytes };
+    ID3DDestructionNotifier* notifier = nullptr;
+    UINT callbackId = 0;
+    if (!record || FAILED(object->QueryInterface(IID_PPV_ARGS(&notifier))) || !notifier ||
+        FAILED(notifier->RegisterDestructionCallback(&RitDestroyed, record, &callbackId)))
+    {
+        if (notifier)
+            notifier->Release();
+        delete record;
+        ritRecords.fetch_sub(1, std::memory_order_relaxed);
+        ritFailed.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    // Original creation owns a reference until we return. The notifier's temporary
+    // reference also prevents destruction before publishing our accounting.
+    bucket.liveBytes.fetch_add(bytes, std::memory_order_relaxed);
+    bucket.liveCount.fetch_add(1, std::memory_order_relaxed);
+    bucket.createdBytes.fetch_add(bytes, std::memory_order_relaxed);
+    bucket.createdCount.fetch_add(1, std::memory_order_relaxed);
+    notifier->Release();
+}
+
+void RitCommitted(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* props, const D3D12_RESOURCE_DESC* desc,
+                  IUnknown* object, const void* caller)
+{
+    if (!device || !props || !desc || !object)
+        return;
+    // Avoid an extra driver query for tiny buffers; 64 KiB alignment is the
+    // standard buffer allocation alignment and the threshold is 256 KiB.
+    if (desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && desc->Width <= 128ull * 1024 &&
+        desc->Alignment <= D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT)
+    {
+        ritObserved.fetch_add(1, std::memory_order_relaxed);
+        ritSmall.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const auto allocation = device->GetResourceAllocationInfo(0, 1, desc);
+    size_t kind = 0;
+    if (desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
+        kind = 3;
+    else if (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL))
+        kind = 1;
+    else if (desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+        kind = 2;
+    RitRegister(object, allocation.SizeInBytes, kind, props->Type, caller);
+}
+} // namespace
+
+void D3D12Hooks::ReportResourceIntelligence(uint64_t localBytes, uint64_t budgetBytes, uint64_t nonlocalBytes)
+{
+    if (!RitEnabled())
+        return;
+    const auto now = GetTickCount64();
+    auto last = ritLastReport.load(std::memory_order_relaxed);
+    if (now - last < 5000 || !ritLastReport.compare_exchange_strong(last, now))
+        return;
+    constexpr uint64_t MiB = 1024ull * 1024;
+    uint64_t total = 0;
+    for (size_t s = 0; s < RitSources; ++s)
+        for (size_t k = 0; k < RitKinds; ++k)
+            for (size_t h = 0; h < RitHeaps; ++h)
+            {
+                const auto& b = ritBuckets[s][k][h];
+                const auto created = b.createdCount.load(std::memory_order_relaxed);
+                if (!created)
+                    continue;
+                const auto live = b.liveBytes.load(std::memory_order_relaxed);
+                total += live;
+                LOG_INFO("GTXLab RIT bucket: source={} kind={} heap={} live_count={} live_KiB={} created_count={} created_KiB={} destroyed_count={} destroyed_KiB={}",
+                         RitSourceNames[s], RitKindNames[k], RitHeapNames[h], b.liveCount.load(), live / 1024,
+                         created, b.createdBytes.load() / 1024, b.destroyedCount.load(), b.destroyedBytes.load() / 1024);
+            }
+    LOG_INFO("GTXLab RIT summary: live_MiB={} tracked={} observed={} small={} unknown={} notifier_failed={} capped={} local_MiB={} budget_MiB={} nonlocal_MiB={}",
+             total / MiB, ritRecords.load(), ritObserved.load(), ritSmall.load(), ritUnknown.load(), ritFailed.load(),
+             ritCapped.load(), localBytes / MiB, budgetBytes / MiB, nonlocalBytes / MiB);
+}
+
 VALIDATE_HOOK(hkCreateCommittedResource, PFN_CreateCommittedResource)
 static HRESULT hkCreateCommittedResource(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* pHeapProperties,
                                          D3D12_HEAP_FLAGS HeapFlags, const D3D12_RESOURCE_DESC* pDesc,
@@ -1858,6 +2059,8 @@ static HRESULT hkCreateCommittedResource(ID3D12Device* device, const D3D12_HEAP_
                                          const D3D12_CLEAR_VALUE* pOptimizedClearValue, REFIID riidResource,
                                          void** ppvResource)
 {
+    RitCreateScope ritScope;
+    const auto caller = _ReturnAddress();
     if (!_skipCommitedResource && pDesc != nullptr)
     {
         D3D12_RESOURCE_DESC localDesc = *pDesc;
@@ -1879,8 +2082,22 @@ static HRESULT hkCreateCommittedResource(ID3D12Device* device, const D3D12_HEAP_
         }
     }
 
-    return o_CreateCommittedResource(device, pHeapProperties, HeapFlags, pDesc, InitialResourceState,
-                                     pOptimizedClearValue, riidResource, ppvResource);
+    const auto result = o_CreateCommittedResource(device, pHeapProperties, HeapFlags, pDesc, InitialResourceState,
+                                                   pOptimizedClearValue, riidResource, ppvResource);
+    if (ritScope.outer && SUCCEEDED(result) && ppvResource && *ppvResource && RitEnabled())
+        RitCommitted(device, pHeapProperties, pDesc, static_cast<IUnknown*>(*ppvResource), caller);
+    return result;
+}
+
+VALIDATE_HOOK(hkCreateHeap, PFN_CreateHeap)
+static HRESULT hkCreateHeap(ID3D12Device* device, const D3D12_HEAP_DESC* desc, REFIID riid, void** heap)
+{
+    RitCreateScope ritScope;
+    const auto caller = _ReturnAddress();
+    const auto result = o_CreateHeap(device, desc, riid, heap);
+    if (ritScope.outer && SUCCEEDED(result) && desc && heap && *heap && RitEnabled())
+        RitRegister(static_cast<IUnknown*>(*heap), desc->SizeInBytes, 4, desc->Properties.Type, caller);
+    return result;
 }
 
 static bool skipPlacedResource = false;
@@ -2407,9 +2624,14 @@ static void HookToDevice(ID3D12Device* InDevice)
     o_CreateComputePipelineState = (PFN_CreateComputePipelineState) pVTable[11];
     o_CheckFeatureSupport = (PFN_CheckFeatureSupport) pVTable[13];
     o_CreateRootSignature = (PFN_CreateRootSignature) pVTable[16];
-    o_GetResourceAllocationInfo = (PFN_GetResourceAllocationInfo) pVTable[25];
-    o_CreateCommittedResource = (PFN_CreateCommittedResource) pVTable[27];
-    o_CreatePlacedResource = (PFN_CreatePlacedResource) pVTable[29];
+    const bool ueSpoof = Config::Instance()->UESpoofIntelAtomics64.value_or_default();
+    const bool rit = RitEnabled();
+    // Null unhooked optional entry points so teardown only detaches actual hooks.
+    o_CheckFeatureSupport = ueSpoof ? (PFN_CheckFeatureSupport) pVTable[13] : nullptr;
+    o_GetResourceAllocationInfo = ueSpoof ? (PFN_GetResourceAllocationInfo) pVTable[25] : nullptr;
+    o_CreateCommittedResource = (ueSpoof || rit) ? (PFN_CreateCommittedResource) pVTable[27] : nullptr;
+    o_CreateHeap = rit ? (PFN_CreateHeap) pVTable[28] : nullptr;
+    o_CreatePlacedResource = ueSpoof ? (PFN_CreatePlacedResource) pVTable[29] : nullptr;
 
     ID3D12Device1* device12_1 = nullptr;
     if (realDevice)
@@ -2454,15 +2676,17 @@ static void HookToDevice(ID3D12Device* InDevice)
         if (o_SetResidencyPriority != nullptr)
             DetourAttach(&(PVOID&) o_SetResidencyPriority, hkSetResidencyPriority);
 
-        if (Config::Instance()->UESpoofIntelAtomics64.value_or_default())
+        if (o_CreateCommittedResource != nullptr)
+            DetourAttach(&(PVOID&) o_CreateCommittedResource, hkCreateCommittedResource);
+        if (o_CreateHeap != nullptr)
+            DetourAttach(&(PVOID&) o_CreateHeap, hkCreateHeap);
+
+        if (ueSpoof)
         {
             LOG_DEBUG("UE spoofing for Intel Atomics64 enabled, applying detours");
 
             if (o_CheckFeatureSupport != nullptr)
                 DetourAttach(&(PVOID&) o_CheckFeatureSupport, hkCheckFeatureSupport);
-
-            if (o_CreateCommittedResource != nullptr)
-                DetourAttach(&(PVOID&) o_CreateCommittedResource, hkCreateCommittedResource);
 
             if (o_CreatePlacedResource != nullptr)
                 DetourAttach(&(PVOID&) o_CreatePlacedResource, hkCreatePlacedResource);
@@ -2481,8 +2705,14 @@ static void HookToDevice(ID3D12Device* InDevice)
             o_CreateRootSignature = nullptr;
             o_CreateComputePipelineState = nullptr;
             o_CreateCommittedResource = nullptr;
+            o_CreateHeap = nullptr;
             o_CreatePlacedResource = nullptr;
             o_GetResourceAllocationInfo = nullptr;
+        }
+        else if (rit)
+        {
+            LOG_INFO("GTXLab RIT enabled: committed={} explicit_heap={} min_KiB={} max_live_records={}",
+                     o_CreateCommittedResource != nullptr, o_CreateHeap != nullptr, RitMinBytes / 1024, RitMaxRecords);
         }
     }
 
@@ -2573,6 +2803,9 @@ static void UnhookDevice()
     if (o_CreateCommittedResource != nullptr)
         DetourDetach(&(PVOID&) o_CreateCommittedResource, hkCreateCommittedResource);
 
+    if (o_CreateHeap != nullptr)
+        DetourDetach(&(PVOID&) o_CreateHeap, hkCreateHeap);
+
     if (o_CreatePlacedResource != nullptr)
         DetourDetach(&(PVOID&) o_CreatePlacedResource, hkCreatePlacedResource);
 
@@ -2591,6 +2824,7 @@ static void UnhookDevice()
         o_CreateComputePipelineState = nullptr;
         o_CheckFeatureSupport = nullptr;
         o_CreateCommittedResource = nullptr;
+        o_CreateHeap = nullptr;
         o_CreatePlacedResource = nullptr;
         o_GetResourceAllocationInfo = nullptr;
     }
@@ -2664,6 +2898,9 @@ void D3D12Hooks::Unhook()
     if (o_CreateCommittedResource != nullptr)
         DetourDetach(&(PVOID&) o_CreateCommittedResource, hkCreateCommittedResource);
 
+    if (o_CreateHeap != nullptr)
+        DetourDetach(&(PVOID&) o_CreateHeap, hkCreateHeap);
+
     if (o_CreatePlacedResource != nullptr)
         DetourDetach(&(PVOID&) o_CreatePlacedResource, hkCreatePlacedResource);
 
@@ -2682,6 +2919,7 @@ void D3D12Hooks::Unhook()
         o_CreateComputePipelineState = nullptr;
         o_CheckFeatureSupport = nullptr;
         o_CreateCommittedResource = nullptr;
+        o_CreateHeap = nullptr;
         o_CreatePlacedResource = nullptr;
         o_GetResourceAllocationInfo = nullptr;
     }
