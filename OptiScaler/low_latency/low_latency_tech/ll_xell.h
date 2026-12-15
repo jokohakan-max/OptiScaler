@@ -9,9 +9,11 @@
 
 class XeLL : public LowLatencyTech
 {
-    uint64_t simulation_start_last_id {};
-    uint64_t sleep_last_id {};
+    std::atomic<uint64_t> simulation_start_last_id { 0 };
+    std::atomic<uint64_t> sleep_last_id { 0 };
     std::atomic<uint64_t> _lastSuccessfulSleepFrame { UINT64_MAX };
+    // High 32 bits: failed inferred frame. Low 32 bits: failure tick. Zero is empty.
+    std::atomic<uint64_t> _invalidInferredRetry { 0 };
 
     xell_context_handle_t xell_context {};
     ID3D12Device* dx12_device = nullptr;
@@ -34,7 +36,7 @@ class XeLL : public LowLatencyTech
     decltype(&xellGetFramesReports) o_xellGetFramesReports = nullptr;
     decltype(&xellD3D12CreateContext) o_xellD3D12CreateContext = nullptr;
 
-    void xell_sleep(uint32_t frame_id, bool fallback = false);
+    void xell_sleep(uint32_t frame_id, bool fallback = false, bool inferred = false);
     void add_marker(uint32_t frame_id, xell_latency_marker_type_t marker);
 
   public:

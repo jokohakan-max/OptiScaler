@@ -98,6 +98,21 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
     GetRenderResolution(InParameters, &params.renderSize.width, &params.renderSize.height);
 
+    if (_loggedRenderWidth != params.renderSize.width || _loggedRenderHeight != params.renderSize.height)
+    {
+        unsigned int rawWidth = 0, rawHeight = 0, createWidth = 0, createHeight = 0;
+        const bool rawW = InParameters->Get(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, &rawWidth) ==
+                          NVSDK_NGX_Result_Success;
+        const bool rawH = InParameters->Get(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, &rawHeight) ==
+                          NVSDK_NGX_Result_Success;
+        InParameters->Get(NVSDK_NGX_Parameter_Width, &createWidth);
+        InParameters->Get(NVSDK_NGX_Parameter_Height, &createHeight);
+        LOG_INFO("GTXLab FSR dimensions: raw_subrect={}x{} valid={}x{} parameter_size={}x{} effective={}x{} output={}x{}",
+                 rawWidth, rawHeight, rawW, rawH, createWidth, createHeight, params.renderSize.width,
+                 params.renderSize.height, TargetWidth(), TargetHeight());
+        _loggedRenderWidth = params.renderSize.width;
+        _loggedRenderHeight = params.renderSize.height;
+    }
     LOG_DEBUG("Input Resolution: {0}x{1}", params.renderSize.width, params.renderSize.height);
 
     params.commandList = InCommandList;
@@ -541,6 +556,35 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     }
 
     _frameCount++;
+
+    // Count successful SDK dispatch submissions, separately from game-provided frame-time estimates.
+    // A viewport/feature can dispatch more than once per presented game frame; do not call this presented FPS.
+    const auto now = GetTickCount64();
+    if (_dispatchWindowStart == 0)
+        _dispatchWindowStart = now;
+    if (_lastDispatchTick != 0)
+    {
+        const auto gap = now - _lastDispatchTick;
+        _dispatchGapSum += gap;
+        _dispatchGapMax = std::max(_dispatchGapMax, gap);
+        ++_dispatchGaps;
+        if (gap >= 100)
+            ++_dispatchLongGaps;
+    }
+    _lastDispatchTick = now;
+    ++_dispatchCount;
+    const auto elapsed = now - _dispatchWindowStart;
+    if (elapsed >= 5000)
+    {
+        LOG_INFO("GTXLab FSR dispatch window: handle={} count={} elapsed_ms={} rate={:.2f} gaps={} avg_gap_ms={:.2f} max_gap_ms={} gaps_ge100ms={}",
+                 Handle()->Id, _dispatchCount, elapsed,
+                 1000.0 * _dispatchCount / elapsed, _dispatchGaps,
+                 _dispatchGaps ? static_cast<double>(_dispatchGapSum) / _dispatchGaps : 0.0,
+                 _dispatchGapMax, _dispatchLongGaps);
+        _dispatchWindowStart = now;
+        _dispatchCount = _dispatchGaps = _dispatchLongGaps = 0;
+        _dispatchGapSum = _dispatchGapMax = 0;
+    }
 
     return true;
 }

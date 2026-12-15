@@ -20,6 +20,10 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
     bool _clampLayoutInitialized = false;
     uint64_t _lastClampSourceWidth = 0;
     uint32_t _lastClampSourceHeight = 0, _lastClampWidth = 0, _lastClampHeight = 0;
+    uint32_t _loggedRenderWidth = 0, _loggedRenderHeight = 0;
+    ULONGLONG _dispatchWindowStart = 0, _lastDispatchTick = 0;
+    unsigned _dispatchCount = 0, _dispatchGaps = 0, _dispatchLongGaps = 0;
+    ULONGLONG _dispatchGapSum = 0, _dispatchGapMax = 0;
 
     // Custom upscaler dll, nullptr for the regular FFX ones
     CustomFfxModule* _customUpscaler = nullptr;

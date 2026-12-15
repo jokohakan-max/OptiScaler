@@ -9,7 +9,7 @@
 #include <misc/FrameLimit.h>
 #include <chrono>
 
-void XeLL::xell_sleep(uint32_t frame_id, bool fallback)
+void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
 {
     // Retain existing low-latency and markers-only conditions.
     if (markers_only || (forced_mode && !is_enabled()))
@@ -22,6 +22,7 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback)
         unsigned fallbackCalls = 0;
         unsigned duplicates = 0;
         unsigned failures = 0;
+        unsigned invalidRetriesSuppressed = 0;
         int firstFailure = 0, lastFailure = 0;
         double totalMs = 0.0;
         double maxMs = 0.0;
@@ -32,7 +33,22 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback)
                              forced_mode && frame_id != 0 && last_minimum_interval_us == 0 &&
                              FrameLimit::targetFps() <= 0.0f;
 
-    if (deduplicate && _lastSuccessfulSleepFrame.load(std::memory_order_relaxed) == frame_id)
+    // Reflex has no explicit sleep frame ID; our inferred ID can remain stale across transitions.
+    // Retry a rejected inferred ID at least every 100 ms, or immediately once the ID changes.
+    // Do not skip explicit IDs, fallback sleeps, successful waits or external FPS caps.
+    const bool guard = Config::Instance()->GTXLabXeLLInvalidRetryGuard.value_or_default() &&
+                       forced_mode && inferred && !fallback && frame_id != 0 && FrameLimit::targetFps() <= 0.0f;
+    const auto invalidTicket = _invalidInferredRetry.load(std::memory_order_relaxed);
+    const auto tick = GetTickCount();
+    const bool suppressInvalidRetry = guard && invalidTicket != 0 &&
+                                      static_cast<uint32_t>(invalidTicket >> 32) == frame_id &&
+                                      static_cast<uint32_t>(tick - static_cast<uint32_t>(invalidTicket)) < 100u;
+
+    if (suppressInvalidRetry)
+    {
+        ++stats.invalidRetriesSuppressed;
+    }
+    else if (deduplicate && _lastSuccessfulSleepFrame.load(std::memory_order_relaxed) == frame_id)
     {
         ++stats.duplicates;
     }
@@ -49,15 +65,22 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback)
         stats.totalMs += elapsed;
         stats.maxMs = std::max(stats.maxMs, elapsed);
         if (result == XELL_RESULT_SUCCESS)
+        {
             _lastSuccessfulSleepFrame.store(frame_id, std::memory_order_relaxed);
+            if (inferred)
+                _invalidInferredRetry.store(0, std::memory_order_relaxed);
+        }
         else
         {
+            if (guard && result == XELL_RESULT_ERROR_INVALID_ARGUMENT)
+                _invalidInferredRetry.store((static_cast<uint64_t>(frame_id) << 32) | GetTickCount(),
+                                            std::memory_order_relaxed);
             _lastSuccessfulSleepFrame.store(UINT64_MAX, std::memory_order_relaxed);
             if (stats.failures == 0)
             {
                 stats.firstFailure = static_cast<int>(result);
                 LOG_INFO("GTXLab XeLL failed call: result={} requested={} simulation={} sleep_last={} fallback={}",
-                         static_cast<int>(result), frame_id, simulation_start_last_id, sleep_last_id, fallback);
+                         static_cast<int>(result), frame_id, simulation_start_last_id.load(), sleep_last_id.load(), fallback);
             }
             stats.lastFailure = static_cast<int>(result);
             ++stats.failures;
@@ -74,6 +97,9 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback)
             LOG_INFO("GTXLab XeLL failure codes: first={} last={} count={} frame={} forced={} interval_us={}",
                      stats.firstFailure, stats.lastFailure, stats.failures, frame_id, forced_mode,
                      last_minimum_interval_us);
+        if (stats.invalidRetriesSuppressed)
+            LOG_INFO("GTXLab XeLL invalid retry guard: suppressed={} last_frame={}",
+                     stats.invalidRetriesSuppressed, frame_id);
         stats = SleepStats {};
     }
 }
@@ -126,6 +152,9 @@ bool XeLL::init(IUnknown* pDevice)
 void XeLL::deinit()
 {
     _lastSuccessfulSleepFrame.store(UINT64_MAX, std::memory_order_relaxed);
+    _invalidInferredRetry.store(0, std::memory_order_relaxed);
+    simulation_start_last_id.store(0);
+    sleep_last_id.store(0);
     o_xellDestroyContext(xell_context);
 
     // Held while the context lives
@@ -178,6 +207,7 @@ void XeLL::set_sleep_mode(SleepMode* sleep_mode)
         if (result == XELL_RESULT_SUCCESS)
         {
             _lastSuccessfulSleepFrame.store(UINT64_MAX, std::memory_order_relaxed);
+            _invalidInferredRetry.store(0, std::memory_order_relaxed);
             last_low_latency_mode = xell_sleep_params.bLowLatencyMode;
             last_minimum_interval_us = xell_sleep_params.minimumIntervalUs;
             last_low_latency_boost = xell_sleep_params.bLowLatencyBoost;
@@ -206,10 +236,11 @@ void XeLL::set_marker(IUnknown* pDevice, const MarkerParams& marker_params)
     switch (marker_params.marker_type)
     {
     case MarkerType::SIMULATION_START:
-        simulation_start_last_id = marker_params.frame_id;
+        if (simulation_start_last_id.exchange(marker_params.frame_id) != marker_params.frame_id)
+            _invalidInferredRetry.store(0, std::memory_order_relaxed);
 
         // Call sleep just before simulation start if sleep isn't getting called
-        if (sleep_last_id + 10 < simulation_start_last_id)
+        if (sleep_last_id.load() + 10 < marker_params.frame_id)
             xell_sleep(frame_id, true);
 
         add_marker(frame_id, XELL_SIMULATION_START);
@@ -259,18 +290,10 @@ void XeLL::set_async_marker(IUnknown* pCommandQueue, const MarkerParams& marker_
 
 void XeLL::sleep(std::optional<uint32_t> frame_id)
 {
-    if (frame_id.has_value())
-    {
-        sleep_last_id = frame_id.value();
-    }
-    else
-    {
-        // This can either be better than sleeping in XELL_SIMULATION_START
-        // or be a total mess if +1 is not correct
-        sleep_last_id = simulation_start_last_id + 1;
-    }
-
-    xell_sleep((uint32_t) sleep_last_id);
+    const bool inferred = !frame_id.has_value();
+    const auto requested = frame_id.value_or(static_cast<uint32_t>(simulation_start_last_id.load() + 1));
+    sleep_last_id.store(requested);
+    xell_sleep(requested, false, inferred);
 }
 
 xell_result_t XeLL::xellGetFramesReports(xell_frame_report_t* outdata) const
