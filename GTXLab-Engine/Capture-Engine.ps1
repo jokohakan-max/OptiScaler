@@ -1,4 +1,4 @@
-param([ValidateRange(30,300)][int]$Seconds=90)
+param([ValidateRange(30,300)][int]$Seconds=300)
 $ErrorActionPreference='Stop'
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 $principal=New-Object Security.Principal.WindowsPrincipal($identity)
@@ -7,12 +7,20 @@ if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrat
   exit 1
 }
 $p=Get-Process -Name Starfield -ErrorAction SilentlyContinue | Select-Object -First 1
-if(-not $p){Write-Host 'Open Starfield first, then start this capture.';exit 1}
+if(-not $p){
+  Write-Host 'Ready. Launch Starfield normally. Capture starts automatically.'
+  $wait=[Diagnostics.Stopwatch]::StartNew()
+  while(-not $p -and $wait.Elapsed.TotalMinutes -lt 10){
+    Start-Sleep -Seconds 1
+    $p=Get-Process -Name Starfield -ErrorAction SilentlyContinue | Select-Object -First 1
+  }
+  if(-not $p){Write-Host 'Starfield was not detected within 10 minutes. Run again.';exit 1}
+}
 $gameId=$p.Id
 $dir=Join-Path ([Environment]::GetFolderPath('Desktop')) ('GTXLab-Engine-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+$gameId)
 New-Item -ItemType Directory -Path $dir | Out-Null
 $meta=Join-Path $dir 'session.txt'
-@("GTXLab Engine Accelerator v0.1a","UTC start: $([DateTime]::UtcNow.ToString('o'))","PID: $gameId","Requested seconds: $Seconds","Logical processors: $([Environment]::ProcessorCount)") | Set-Content $meta
+@("GTXLab Engine Accelerator v0.1b","UTC start: $([DateTime]::UtcNow.ToString('o'))","PID: $gameId","Requested seconds: $Seconds","Logical processors: $([Environment]::ProcessorCount)") | Set-Content $meta
 try {
   $exe=$p.MainModule.FileName
   "Game file version: $([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion)" | Add-Content $meta
@@ -25,13 +33,17 @@ $prev=@{}
 $clock=[Diagnostics.Stopwatch]::StartNew()
 try {
   if($wpr){
-    $start=& $wpr.Source -start CPU.light 2>&1
-    $code=$LASTEXITCODE
+    $oldPreference=$ErrorActionPreference
+    try {
+      $ErrorActionPreference='Continue'
+      $start=& $wpr.Source -start CPU.light 2>&1
+      $code=$LASTEXITCODE
+    } finally { $ErrorActionPreference=$oldPreference }
     $start | Out-File (Join-Path $dir 'wpr-start.txt')
     if($code -eq 0){$owned=$true}
     else { 'WPR did not start; existing recording or unavailable profile. No external session will be stopped.' | Add-Content $meta }
   }
-  Write-Host "Play normally for $Seconds seconds. If possible, visit a merchant and return to gameplay."
+  Write-Host "Recording for up to $Seconds seconds, or until Starfield exits. Play normally."
   $clock.Restart()
   while($clock.Elapsed.TotalSeconds -lt $Seconds){
     $p=Get-Process -Id $gameId -ErrorAction SilentlyContinue
@@ -56,8 +68,12 @@ try {
   }
 } finally {
   if($owned){
-    $stop=& $wpr.Source -stop (Join-Path $dir 'engine.etl') 2>&1
-    $stopCode=$LASTEXITCODE
+    $oldPreference=$ErrorActionPreference
+    try {
+      $ErrorActionPreference='Continue'
+      $stop=& $wpr.Source -stop (Join-Path $dir 'engine.etl') 2>&1
+      $stopCode=$LASTEXITCODE
+    } finally { $ErrorActionPreference=$oldPreference }
     $stop | Out-File (Join-Path $dir 'wpr-stop.txt')
     "WPR stop exit code: $stopCode" | Add-Content $meta
   }
