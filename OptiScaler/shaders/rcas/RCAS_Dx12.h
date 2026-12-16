@@ -21,6 +21,8 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
     bool _depthPipelineFailed = false;
     bool _depthDasPipelineFailed = false;
     bool EnsureDepthPipeline(SharpenShader shader);
+    ID3D12PipelineState* _upPlusPipeline = nullptr;
+    bool _upPlusPipelineFailed = false;
 
     // BaBa Neural and OptiSharpen are created when they are first used, OptiSharpen one per variant
     ID3D12PipelineState* _pipelineStateBaba = nullptr;
@@ -32,7 +34,8 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
     uint32_t InNumThreadsY = 16;
 
     bool DispatchRCAS(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource, ID3D12Resource* InMotionVectors,
-                      RcasConstants InConstants, ID3D12Resource* OutResource, FrameDescriptorHeap& currentHeap);
+                      RcasConstants InConstants, ID3D12Resource* OutResource, FrameDescriptorHeap& currentHeap,
+                      ID3D12PipelineState* pipeline = nullptr);
     bool DispatchDepthAdaptive(ID3D12PipelineState* pipelineState, ID3D12GraphicsCommandList* InCmdList,
                                ID3D12Resource* InResource, ID3D12Resource* InMotionVectors, ID3D12Resource* InDepth,
                                RcasConstants InConstants, ID3D12Resource* OutResource,
@@ -45,6 +48,7 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
     ID3D12PipelineState* NeuralPipeline(SharpenShader InShader, OptiVariant InVariant);
 
   public:
+    bool EnsureUpPlusPipeline();
     bool CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InSource, D3D12_RESOURCE_STATES InState);
     void SetBufferState(ID3D12GraphicsCommandList* InCommandList, D3D12_RESOURCE_STATES InState);
     bool Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource, ID3D12Resource* InMotionVectors,
