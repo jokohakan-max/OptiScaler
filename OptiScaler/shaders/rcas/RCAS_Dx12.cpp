@@ -16,10 +16,27 @@
 #include "shaders/OPTI_SHARPEN_FP32_Shader.h"
 
 #include <Config.h>
+#include "shaders/GTX_UP_PLUS_Shader.h"
+
+bool RCAS_Dx12::EnsureUpPlusPipeline()
+{
+    if (!_init || _device == nullptr || _upPlusPipelineFailed)
+        return false;
+    if (_upPlusPipeline != nullptr)
+        return true;
+    if (!CreateComputePipeline(_device, &_upPlusPipeline, nullptr, 0, gtxUpPlusCode.c_str()))
+    {
+        _upPlusPipelineFailed = true;
+        LOG_WARN("GTXLab UP+: shader unavailable, preserving the existing pipeline");
+        return false;
+    }
+    LOG_INFO("GTXLab UP+: experimental spatial edge pipeline ready");
+    return true;
+}
 
 bool RCAS_Dx12::DispatchRCAS(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource,
                              ID3D12Resource* InMotionVectors, RcasConstants InConstants, ID3D12Resource* OutResource,
-                             FrameDescriptorHeap& currentHeap)
+                             FrameDescriptorHeap& currentHeap, ID3D12PipelineState* pipeline)
 {
     if (InMotionVectors == nullptr || _device == nullptr)
         return false;
@@ -49,7 +66,7 @@ bool RCAS_Dx12::DispatchRCAS(ID3D12GraphicsCommandList* InCmdList, ID3D12Resourc
     ID3D12DescriptorHeap* heaps[] = { currentHeap.GetHeapCSU() };
     InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
     InCmdList->SetComputeRootSignature(_rootSignature);
-    InCmdList->SetPipelineState(_pipelineState);
+    InCmdList->SetPipelineState(pipeline ? pipeline : _pipelineState);
     InCmdList->SetComputeRootDescriptorTable(0, currentHeap.GetTableGPUStart());
 
     auto inDesc = InResource->GetDesc();
@@ -284,6 +301,13 @@ bool RCAS_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* I
     _counter = _counter % RCAS_NUM_OF_HEAPS;
     FrameDescriptorHeap& currentHeap = _frameHeaps[_counter];
 
+    if (InConstants.GtxUpPlus && _upPlusPipeline != nullptr)
+    {
+        SetUpPlusTimedShader();
+        return DispatchRCAS(InCmdList, InResource, InMotionVectors, InConstants, OutResource, currentHeap,
+                            _upPlusPipeline);
+    }
+
     auto sharpnessShader = Config::Instance()->SharpnessShader.value_or_default();
 
     // Depth aware shaders fall back to plain RCAS without depth
@@ -363,6 +387,7 @@ RCAS_Dx12::~RCAS_Dx12()
     if (State::Instance().isShuttingDown)
         return;
 
+    DeferredRelease::Release(_upPlusPipeline);
     DeferredRelease::Release(_pipelineStateDA);
     DeferredRelease::Release(_pipelineStateDASDA);
     DeferredRelease::Release(_pipelineStateBaba);
