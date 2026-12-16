@@ -21,6 +21,8 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         ULONGLONG reportMs = GetTickCount64();
         unsigned calls = 0;
         unsigned fallbackCalls = 0;
+        unsigned inferredCalls = 0;
+        unsigned longCalls = 0;
         unsigned duplicates = 0;
         unsigned failures = 0;
         unsigned invalidRetriesSuppressed = 0;
@@ -73,6 +75,10 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         const auto elapsed =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         ++stats.calls;
+        if (inferred)
+            ++stats.inferredCalls;
+        if (elapsed >= 20.0)
+            ++stats.longCalls;
         if (fallback)
             ++stats.fallbackCalls;
         stats.totalMs += elapsed;
@@ -106,6 +112,8 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         LOG_INFO("GTXLab XeLL sleep stats: calls={} fallback={} duplicate_skips={} failures={} avg_ms={:.3f} max_ms={:.3f} dedup={}",
                  stats.calls, stats.fallbackCalls, stats.duplicates, stats.failures,
                  stats.calls != 0 ? stats.totalMs / stats.calls : 0.0, stats.maxMs, deduplicate);
+        LOG_INFO("GTXLab XeLL pacing detail: interval_us={} inferred={} long20ms={} total_ms={:.3f} thread={} forced={}",
+                 intervalUs, stats.inferredCalls, stats.longCalls, stats.totalMs, GetCurrentThreadId(), forced_mode);
         if (stats.failures != 0)
             LOG_INFO("GTXLab XeLL failure codes: first={} last={} count={} frame={} forced={} interval_us={}",
                      stats.firstFailure, stats.lastFailure, stats.failures, frame_id, forced_mode,
@@ -215,6 +223,15 @@ void XeLL::set_sleep_mode(SleepMode* sleep_mode)
     if (Config::Instance()->ForceXeLL.value_or_default())
         xell_sleep_params.minimumIntervalUs /= 2;
 
+    // Opt-in diagnostic: isolate the exact 6 ms interval seen in the V0.7X1 report.
+    // Keep the SDK sleep, low-latency mode, boost, markers and FG context intact.
+    // Never override an OptiScaler frame limit or a different game interval.
+    const auto requestedInterval = xell_sleep_params.minimumIntervalUs;
+    const bool uncappedProbe = Config::Instance()->GTXLabXeLLUncappedProbe.value_or_default() && forced_mode &&
+                               requestedInterval == 6000 && FrameLimit::targetFps() <= 0.0f;
+    if (uncappedProbe)
+        xell_sleep_params.minimumIntervalUs = 0;
+
     if (xell_sleep_params.bLowLatencyMode != last_low_latency_mode ||
         xell_sleep_params.minimumIntervalUs != last_minimum_interval_us ||
         xell_sleep_params.bLowLatencyBoost != last_low_latency_boost)
@@ -229,6 +246,8 @@ void XeLL::set_sleep_mode(SleepMode* sleep_mode)
             last_low_latency_boost = xell_sleep_params.bLowLatencyBoost;
             LOG_INFO("GTXLab XeLL sleep mode: enabled={} interval_us={} boost={}",
                      last_low_latency_mode, last_minimum_interval_us.load(), last_low_latency_boost);
+            LOG_INFO("GTXLab XeLL interval probe: requested_us={} applied_us={} active={}", requestedInterval,
+                     last_minimum_interval_us.load(), uncappedProbe);
         }
         else
         {
