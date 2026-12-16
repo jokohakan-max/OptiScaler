@@ -790,6 +790,7 @@ bool Config::Reload(std::filesystem::path iniPath)
             GTXLabXeFGFreshPresentGuard.set_from_config(readBool("fakenvapi", "GTXLabXeFGFreshPresentGuard"));
             GTXLabXeFGUpscalerTransitionGuard.set_from_config(readBool("fakenvapi", "GTXLabXeFGUpscalerTransitionGuard"));
             GTXLabXeFGFrameSlotGuard.set_from_config(readBool("fakenvapi", "GTXLabXeFGFrameSlotGuard"));
+            GTXLabXeFGTemporalGuard.set_from_config(readBool("fakenvapi", "GTXLabXeFGTemporalGuard"));
             GTXLabXeFGPerformanceRecovery.set_from_config(readBool("fakenvapi", "GTXLabXeFGPerformanceRecovery"));
             GTXLabXeFGRightSizeCapacity.set_from_config(readBool("fakenvapi", "GTXLabXeFGRightSizeCapacity"));
             GTXLabResourceIntelligenceTracker.set_from_config(readBool("fakenvapi", "GTXLabResourceIntelligenceTracker"));
@@ -2092,6 +2093,8 @@ bool Config::SaveIni()
                      GetBoolValue(Instance()->GTXLabXeFGUpscalerTransitionGuard.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "GTXLabXeFGFrameSlotGuard",
                      GetBoolValue(Instance()->GTXLabXeFGFrameSlotGuard.value_for_config()).c_str());
+        ini.SetValue("fakenvapi", "GTXLabXeFGTemporalGuard",
+                     GetBoolValue(Instance()->GTXLabXeFGTemporalGuard.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "GTXLabXeFGPerformanceRecovery",
                      GetBoolValue(Instance()->GTXLabXeFGPerformanceRecovery.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "GTXLabXeFGRightSizeCapacity",

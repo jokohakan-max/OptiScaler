@@ -27,6 +27,16 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     bool _infiniteDepth = false;
     // A missing input consumes a dispatch ID; reset on the next complete frame.
     bool _resetAfterMissingInputs = false;
+
+    // A game-present interval measured on this swapchain, independently of the
+    // cached global frame time copied into Streamline's constants.
+    double _previousPresentTimeMs = 0.0;
+    double _presentIntervalMs = 0.0;
+    float _previousRawTimingMs = 0.0f;
+    unsigned _staleTimingCorrections = 0;
+    // Successful SDK resource tags, indexed by slot and exact internal frame ID.
+    std::atomic<UINT64> _depthTaggedFrame[BUFFER_COUNT] {};
+    std::atomic<UINT64> _velocityTaggedFrame[BUFFER_COUNT] {};
     std::optional<bool> _haveHudless = std::nullopt;
     bool _uiComposition = false;
     std::optional<bool> _appliedDebugTag;

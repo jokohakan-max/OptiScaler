@@ -105,6 +105,14 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
         _appliedDebugTag.reset();
         _appliedDebugOnlyInterpolation.reset();
         _resetAfterMissingInputs = false;
+        _previousPresentTimeMs = _presentIntervalMs = 0.0;
+        _previousRawTimingMs = 0.0f;
+        _staleTimingCorrections = 0;
+        for (size_t i = 0; i < BUFFER_COUNT; ++i)
+        {
+            _depthTaggedFrame[i].store(0, std::memory_order_relaxed);
+            _velocityTaggedFrame[i].store(0, std::memory_order_relaxed);
+        }
         _lastMemorySampleMs = 0;
         _memoryBudgetAdapter.Reset();
         _memoryBudgetAdapterLuid = {};
@@ -1143,8 +1151,17 @@ bool XeFG_Dx12::Dispatch()
     const auto& ready = _resourceReady[fIndex];
     const auto depthReady = ready.find(FG_ResourceType::Depth);
     const auto velocityReady = ready.find(FG_ResourceType::Velocity);
+    const bool temporalGuard = Config::Instance()->GTXLabXeFGTemporalGuard.value_or_default() &&
+                               inputState.activeFgInput == FGInput::DLSSG;
+    const auto depthFrame = _depthTaggedFrame[fIndex].load(std::memory_order_acquire);
+    const auto velocityFrame = _velocityTaggedFrame[fIndex].load(std::memory_order_acquire);
+    const bool mismatchedTags = temporalGuard && willDispatchFrame != 0 &&
+                                (depthFrame != willDispatchFrame || velocityFrame != willDispatchFrame);
+    if (mismatchedTags)
+        LOG_INFO("GTXLab XeFG tag identity mismatch: dispatch={} depth={} velocity={}",
+                 willDispatchFrame, depthFrame, velocityFrame);
     if (depthReady == ready.end() || !depthReady->second ||
-        velocityReady == ready.end() || !velocityReady->second)
+        velocityReady == ready.end() || !velocityReady->second || mismatchedTags)
     {
         _resetAfterMissingInputs = true;
         LOG_WARN("Depth or Velocity is not ready, pausing XeFG until fresh frame data");
@@ -1412,12 +1429,35 @@ bool XeFG_Dx12::Dispatch()
     // Keep the measured time intact, respect the user's explicit reset override,
     // and leave normal frame generation and interpolation count unchanged.
     constexpr float longFrameGapMs = 250.0f;
+    const float rawTimingMs = constData.frameRenderTime;
+    // A repeated large cached value is not another loading gap when a fresh
+    // present interval on this swapchain is normal. Keep the first large value,
+    // all genuine long present intervals, explicit reset flags and Zero mode.
+    if (temporalGuard && timingSource != FrameTimeSource::Zero &&
+        std::isfinite(rawTimingMs) && rawTimingMs >= longFrameGapMs &&
+        rawTimingMs == _previousRawTimingMs &&
+        std::isfinite(_presentIntervalMs) && _presentIntervalMs >= 1.0 &&
+        _presentIntervalMs < longFrameGapMs)
+    {
+        constData.frameRenderTime = static_cast<float>(_presentIntervalMs);
+        timingFallback = true;
+        ++_staleTimingCorrections;
+        if (_staleTimingCorrections == 1)
+            LOG_INFO("GTXLab XeFG stale timing corrected: repeated={:.2f} fresh_present={:.2f}",
+                     rawTimingMs, _presentIntervalMs);
+    }
     if (timingSource != FrameTimeSource::Zero && !Config::Instance()->FGSkipReset.value_or_default() &&
         !constData.resetHistory && std::isfinite(constData.frameRenderTime) &&
         constData.frameRenderTime >= longFrameGapMs)
     {
         constData.resetHistory = true;
         LOG_INFO("GTXLab: XeFG history reset after long frame gap ({:.2f} ms)", constData.frameRenderTime);
+    }
+
+    if (_staleTimingCorrections > 0 && rawTimingMs < longFrameGapMs)
+    {
+        LOG_INFO("GTXLab XeFG stale timing episode ended: corrected={}", _staleTimingCorrections);
+        _staleTimingCorrections = 0;
     }
 
     ReportFrameTiming(_ftDelta[fIndex], state.lastFGFrameTime, constData.frameRenderTime,
@@ -1505,7 +1545,10 @@ bool XeFG_Dx12::Dispatch()
     }
 
     if (result == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+    {
         _resetAfterMissingInputs = false;
+        _previousRawTimingMs = rawTimingMs;
+    }
 
     LOG_DEBUG("Result: Ok");
 
@@ -1794,6 +1837,10 @@ void XeFG_Dx12::CreateObjects(ID3D12Device* InDevice)
 
 bool XeFG_Dx12::Present()
 {
+    const auto presentNowMs = Util::MillisecondsNow();
+    _presentIntervalMs = _previousPresentTimeMs > 0.0 ? presentNowMs - _previousPresentTimeMs : 0.0;
+    _previousPresentTimeMs = presentNowMs;
+
     ObserveRecoveryTransition();
     // Consume the release notification on the present path, rather than calling SDK
     // SetEnabled from the game's resource-destruction hook.
@@ -1919,8 +1966,9 @@ bool XeFG_Dx12::Present()
     // Other Dispatch failure paths already deactivate or pause the SDK.
     if (Config::Instance()->GTXLabXeFGFreshPresentGuard.value_or_default() && !dispatched &&
         State::Instance().activeFgInput == FGInput::DLSSG &&
-        IsGenerating() && !_generationOff && _lastDispatchedFrame != 0 &&
-        _frameCount == _lastDispatchedFrame)
+        IsGenerating() && !_generationOff &&
+        (Config::Instance()->GTXLabXeFGTemporalGuard.value_or_default() ||
+         (_lastDispatchedFrame != 0 && _frameCount == _lastDispatchedFrame)))
     {
         _resetAfterMissingInputs = true;
         Deactivate();
@@ -2187,9 +2235,11 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
             }
         }
 
-        int indexDiff = GetIndex() - fIndex;
+        const auto taggingFrame = _frameCount;
+        int indexDiff = static_cast<int>(taggingFrame % BUFFER_COUNT) - fIndex;
         if (indexDiff < 0)
             indexDiff += BUFFER_COUNT;
+        const auto taggedFrame = taggingFrame - indexDiff;
 
         auto result = XEFG_SWAPCHAIN_RESULT_SUCCESS;
 
@@ -2197,7 +2247,7 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
         if (type != FG_ResourceType::UIColor ||
             (XeFGProxy::SetUiCompositionState() != nullptr || Config::Instance()->FGDrawUIOverFG.value_or_default()))
         {
-            auto frameId = static_cast<uint32_t>(_frameCount - indexDiff);
+            auto frameId = static_cast<uint32_t>(taggedFrame);
             result = XeFGProxy::D3D12TagFrameResource()(_swapChainContext, tagCmdList, frameId, &resourceParam);
             LOG_DEBUG("D3D12TagFrameResource, frameId: {}, type: {} result: {} ({})", frameId,
                       magic_enum::enum_name(type), magic_enum::enum_name(result), (int32_t) result);
@@ -2219,6 +2269,10 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
             return false;
         }
 
+        if (type == FG_ResourceType::Depth)
+            _depthTaggedFrame[fIndex].store(taggedFrame, std::memory_order_release);
+        else if (type == FG_ResourceType::Velocity)
+            _velocityTaggedFrame[fIndex].store(taggedFrame, std::memory_order_release);
         SetResourceReady(type, fIndex);
     }
 
