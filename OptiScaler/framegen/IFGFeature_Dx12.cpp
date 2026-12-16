@@ -7,6 +7,7 @@
 #include <misc/DeferredRelease.h>
 
 #include <magic_enum.hpp>
+#include <chrono>
 
 bool IFGFeature_Dx12::GetResourceCopy(FG_ResourceType type, D3D12_RESOURCE_STATES bufferState, ID3D12Resource* output)
 {
@@ -59,15 +60,55 @@ bool IFGFeature_Dx12::WaitForFenceValue(ID3D12Fence* fence, HANDLE event, UINT64
     if (fence == nullptr || event == nullptr || value == 0)
         return true;
 
+    // Measure real allocator stalls independently of XeLL sleep. No extra
+    // fence query, queue submission, or change to the synchronization policy.
+    struct FenceStats
+    {
+        unsigned checks = 0, blocked = 0, failures = 0;
+        double totalMs = 0.0, maxMs = 0.0;
+        ULONGLONG reportMs = GetTickCount64();
+    };
+    static thread_local FenceStats stats[2];
+    const bool ui = fence == _uiFence;
+    auto& s = stats[ui ? 0 : 1];
+    ++s.checks;
+    const auto report = [&]()
+    {
+        const auto now = GetTickCount64();
+        if (now - s.reportMs >= 5000)
+        {
+            LOG_INFO("GTXLab FG allocator wait: type={} thread={} checks={} blocked={} failures={} total_ms={:.3f} max_ms={:.3f}",
+                     ui ? "ui" : "sc", GetCurrentThreadId(), s.checks, s.blocked, s.failures,
+                     s.totalMs, s.maxMs);
+            s = FenceStats {};
+        }
+    };
+
     const auto completedValue = fence->GetCompletedValue();
     if (completedValue >= value)
+    {
+        report();
         return true;
+    }
 
+    ++s.blocked;
+    const auto waitStart = std::chrono::steady_clock::now();
+    const auto recordWait = [&](bool failed)
+    {
+        const double elapsed = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - waitStart).count();
+        s.totalMs += elapsed;
+        s.maxMs = std::max(s.maxMs, elapsed);
+        if (failed)
+            ++s.failures;
+        report();
+    };
     auto result = fence->SetEventOnCompletion(value, event);
     if (FAILED(result))
     {
         LOG_ERROR("Fence SetEventOnCompletion failed. fence {}, completed {}, result {:X}", value, completedValue,
                   (UINT) result);
+        recordWait(true);
         return false;
     }
 
@@ -76,9 +117,11 @@ bool IFGFeature_Dx12::WaitForFenceValue(ID3D12Fence* fence, HANDLE event, UINT64
     {
         LOG_ERROR("Fence wait failed. fence {}, completed {}, waitResult {:X}", value, fence->GetCompletedValue(),
                   waitResult);
+        recordWait(true);
         return false;
     }
 
+    recordWait(false);
     return true;
 }
 

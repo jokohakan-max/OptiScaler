@@ -23,6 +23,8 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         unsigned fallbackCalls = 0;
         unsigned inferredCalls = 0;
         unsigned longCalls = 0;
+        unsigned zeroIntervalCalls = 0, cappedCalls = 0;
+        double zeroIntervalMs = 0.0, cappedMs = 0.0;
         unsigned duplicates = 0;
         unsigned failures = 0;
         unsigned invalidRetriesSuppressed = 0;
@@ -75,6 +77,16 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         const auto elapsed =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         ++stats.calls;
+        if (intervalUs == 0)
+        {
+            ++stats.zeroIntervalCalls;
+            stats.zeroIntervalMs += elapsed;
+        }
+        else
+        {
+            ++stats.cappedCalls;
+            stats.cappedMs += elapsed;
+        }
         if (inferred)
             ++stats.inferredCalls;
         if (elapsed >= 20.0)
@@ -114,6 +126,11 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
                  stats.calls != 0 ? stats.totalMs / stats.calls : 0.0, stats.maxMs, deduplicate);
         LOG_INFO("GTXLab XeLL pacing detail: interval_us={} inferred={} long20ms={} total_ms={:.3f} thread={} forced={}",
                  intervalUs, stats.inferredCalls, stats.longCalls, stats.totalMs, GetCurrentThreadId(), forced_mode);
+        // A pacing mode may change within the reporting window. Attribute
+        // each SDK wait to the interval observed at its own call, not the last one.
+        LOG_INFO("GTXLab XeLL wait attribution: thread={} zero_calls={} zero_total_ms={:.3f} nonzero_calls={} nonzero_total_ms={:.3f} window_ms={}",
+                 GetCurrentThreadId(), stats.zeroIntervalCalls, stats.zeroIntervalMs,
+                 stats.cappedCalls, stats.cappedMs, now - stats.reportMs);
         if (stats.failures != 0)
             LOG_INFO("GTXLab XeLL failure codes: first={} last={} count={} frame={} forced={} interval_us={}",
                      stats.firstFailure, stats.lastFailure, stats.failures, frame_id, forced_mode,
