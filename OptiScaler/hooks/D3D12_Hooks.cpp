@@ -2327,6 +2327,7 @@ void D3D12Hooks::ReportResourceIntelligence(uint64_t localBytes, uint64_t budget
     ReportResidencyRequests();
     constexpr uint64_t MiB = 1024ull * 1024;
     uint64_t total = 0;
+    uint64_t defaultBySource[RitSources] = {};
     for (size_t s = 0; s < RitSources; ++s)
         for (size_t k = 0; k < RitKinds; ++k)
             for (size_t h = 0; h < RitHeaps; ++h)
@@ -2337,6 +2338,8 @@ void D3D12Hooks::ReportResourceIntelligence(uint64_t localBytes, uint64_t budget
                     continue;
                 const auto live = b.liveBytes.load(std::memory_order_relaxed);
                 total += live;
+                if (h == 0)
+                    defaultBySource[s] += live;
                 LOG_INFO("GTXLab RIT bucket: source={} kind={} heap={} live_count={} live_KiB={} created_count={} created_KiB={} destroyed_count={} destroyed_KiB={}",
                          RitSourceNames[s], RitKindNames[k], RitHeapNames[h], b.liveCount.load(), live / 1024,
                          created, b.createdBytes.load() / 1024, b.destroyedCount.load(), b.destroyedBytes.load() / 1024);
@@ -2344,6 +2347,12 @@ void D3D12Hooks::ReportResourceIntelligence(uint64_t localBytes, uint64_t budget
     LOG_INFO("GTXLab RIT summary: live_MiB={} tracked={} observed={} small={} unknown={} notifier_failed={} capped={} local_MiB={} budget_MiB={} nonlocal_MiB={}",
              total / MiB, ritRecords.load(), ritObserved.load(), ritSmall.load(), ritUnknown.load(), ritFailed.load(),
              ritCapped.load(), localBytes / MiB, budgetBytes / MiB, nonlocalBytes / MiB);
+    // Allocation estimates, not residency. Separate the game's growing heap
+    // footprint from SDK and OptiScaler allocations without extra GPU calls.
+    LOG_INFO("GTXLab RIT local allocation attribution: game_KiB={} fsr_KiB={} xefg_KiB={} opti_KiB={} runtime_KiB={} other_KiB={} headroom_KiB={}",
+             defaultBySource[0] / 1024, defaultBySource[1] / 1024, defaultBySource[2] / 1024,
+             defaultBySource[3] / 1024, defaultBySource[4] / 1024, defaultBySource[5] / 1024,
+             (budgetBytes > localBytes ? budgetBytes - localBytes : 0) / 1024);
     if (RitDetailedEnabled())
         RitReportHeapDetails();
 }

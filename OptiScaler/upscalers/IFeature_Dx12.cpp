@@ -885,10 +885,27 @@ void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
         return;
     }
 
+    // Start reclaiming eligible private scratch before the process exceeds its
+    // local budget. Require consecutive near-budget samples; actual excess
+    // still triggers the existing immediate cleanup path. Never evict a game
+    // allocation, shrink active histories or reduce render dimensions.
+    constexpr UINT64 ReserveBytes = 128ull * 1024 * 1024;
+    const bool overBudget = local.Budget != 0 && local.CurrentUsage > local.Budget;
+    const bool lowHeadroom = local.Budget != 0 &&
+                             (overBudget || local.Budget - local.CurrentUsage <= ReserveBytes);
+    if (!force)
+    {
+        if (lowHeadroom)
+            _gtxLowHeadroomSamples = std::min(_gtxLowHeadroomSamples + 1u, 2u);
+        else
+            _gtxLowHeadroomSamples = 0;
+    }
+    const bool reclaimScratch = overBudget || (lowHeadroom && _gtxLowHeadroomSamples >= 2);
+
     // Retire only private padding scratch that has been unused for 15 seconds.
     // Sample runs before Evaluate builds the next command list's pass graph.
     // The existing RC_Dx12 destructor defers GPU object release.
-    if (!force && local.Budget != 0 && local.CurrentUsage > local.Budget &&
+    if (!force && reclaimScratch &&
         _lastPadUseMs != 0 && now - _lastPadUseMs >= 15000)
     {
         unsigned int retired = 0;
@@ -909,7 +926,7 @@ void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
     // whose settings are disabled. Their destructors defer GPU resource
     // releases; Evaluate recreates them on demand if enabled again.
     // Do not evict game resources, active FSR history, or XeFG resources.
-    if (!force && local.Budget != 0 && local.CurrentUsage > local.Budget)
+    if (!force && reclaimScratch)
     {
         // Reclaim private subrect scratch only after sustained inactivity.
         // The existing RC_Dx12 destructor uses deferred GPU release.
@@ -954,7 +971,7 @@ void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
         const auto rcasBytes = RCAS ? ScratchAllocationBytes(RCAS->Buffer()) : 0;
         const auto scalerBytes = OutputScaler ? ScratchAllocationBytes(OutputScaler->Buffer()) : 0;
         const auto magnifierBytes = Magnifier ? ScratchAllocationBytes(Magnifier->Buffer()) : 0;
-        const auto backendBytes = BackendScratchAllocationBytes(local.Budget != 0 && local.CurrentUsage > local.Budget, now);
+        const auto backendBytes = BackendScratchAllocationBytes(reclaimScratch, now);
         LOG_INFO("GTXLab scratch allocation KiB: rcas={} pad={} subrect={} scaler={} magnifier={} backend={} total={}",
                  rcasBytes / 1024, padBytes / 1024, subrectBytes / 1024, scalerBytes / 1024,
                  magnifierBytes / 1024, backendBytes / 1024,

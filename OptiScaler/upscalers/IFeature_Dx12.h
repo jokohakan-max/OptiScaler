@@ -68,6 +68,7 @@ class IFeature_Dx12 : public virtual IFeature
     bool _padWarned = false;
     // Last actual padding use, for pressure-driven retirement of inactive scratch.
     ULONGLONG _lastPadUseMs = 0;
+    unsigned int _gtxLowHeadroomSamples = 0;
 
     // Padding costs the bigger size's work every frame, an upscale size kept this long gets its own upscaler
     static constexpr uint32_t PadStableFrames = 60;
