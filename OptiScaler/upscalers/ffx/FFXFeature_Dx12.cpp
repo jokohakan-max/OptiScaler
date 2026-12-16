@@ -6,6 +6,7 @@
 #include <misc/DeferredRelease.h>
 #include <fsr4/FSR4Models.h>
 #include "MathUtils.h"
+#include <chrono>
 
 using namespace OptiMath;
 
@@ -356,7 +357,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                     Bias->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
                     if (Bias->Dispatch(InCommandList, paramReactiveMask2,
-                                       biasStrength, Bias->Buffer()))
+                                       biasStrength, Bias->Buffer(), false))
                     {
                         Bias->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
                         params.reactive = ffxApiGetResourceDX12(Bias->Buffer(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
@@ -586,7 +587,10 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                  params.renderSize.width, params.renderSize.height, params.upscaleSize.width, params.upscaleSize.height);
         LogLifecycleMemory("before-first-ffx-dispatch");
     }
+    const auto cpuDispatchStart = std::chrono::steady_clock::now();
     auto result = FfxApiProxy::D3D12_Dispatch(&_context, &params.header);
+    const double cpuDispatchMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - cpuDispatchStart).count();
     if (!_firstDispatchLogged && result == FFX_API_RETURN_OK)
     {
         _firstDispatchLogged = true;
@@ -633,6 +637,10 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     }
     _lastDispatchTick = now;
     ++_dispatchCount;
+    _dispatchCpuSumMs += cpuDispatchMs;
+    _dispatchCpuMaxMs = std::max(_dispatchCpuMaxMs, cpuDispatchMs);
+    if (cpuDispatchMs >= 5.0)
+        ++_dispatchCpuSlow;
     const auto elapsed = now - _dispatchWindowStart;
     if (elapsed >= 5000)
     {
@@ -641,6 +649,11 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                  1000.0 * _dispatchCount / elapsed, _dispatchGaps,
                  _dispatchGaps ? static_cast<double>(_dispatchGapSum) / _dispatchGaps : 0.0,
                  _dispatchGapMax, _dispatchLongGaps);
+        LOG_INFO("GTXLab FSR CPU dispatch: handle={} count={} avg_ms={:.3f} max_ms={:.3f} calls_ge5ms={}",
+                 Handle()->Id, _dispatchCount, _dispatchCpuSumMs / _dispatchCount,
+                 _dispatchCpuMaxMs, _dispatchCpuSlow);
+        _dispatchCpuSumMs = _dispatchCpuMaxMs = 0.0;
+        _dispatchCpuSlow = 0;
         _dispatchWindowStart = now;
         _dispatchCount = _dispatchGaps = _dispatchLongGaps = 0;
         _dispatchGapSum = _dispatchGapMax = 0;

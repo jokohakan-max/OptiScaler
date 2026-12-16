@@ -28,14 +28,15 @@ void Bias_Dx12::SetBufferState(ID3D12GraphicsCommandList* InCommandList, D3D12_R
 }
 
 bool Bias_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource, float InBias,
-                         ID3D12Resource* OutResource)
+                         ID3D12Resource* OutResource, bool measureGpuTime)
 {
     if (!_init || _device == nullptr || InCmdList == nullptr || InResource == nullptr || OutResource == nullptr)
         return false;
 
     LOG_DEBUG("[{0}] Start!", _name);
 
-    ScopedGpuTime_Dx12 scopedGpuTime(GpuTime.get(), InCmdList);
+    // FFX already times its enclosing evaluation; avoid an unread nested query.
+    ScopedGpuTime_Dx12 scopedGpuTime(measureGpuTime ? GpuTime.get() : nullptr, InCmdList);
 
     _counter++;
     _counter = _counter % BIAS_NUM_OF_HEAPS;

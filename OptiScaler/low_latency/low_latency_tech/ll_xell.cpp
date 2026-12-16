@@ -246,8 +246,9 @@ void XeLL::set_sleep_mode(SleepMode* sleep_mode)
             last_low_latency_boost = xell_sleep_params.bLowLatencyBoost;
             LOG_INFO("GTXLab XeLL sleep mode: enabled={} interval_us={} boost={}",
                      last_low_latency_mode, last_minimum_interval_us.load(), last_low_latency_boost);
-            LOG_INFO("GTXLab XeLL interval probe: requested_us={} applied_us={} active={}", requestedInterval,
-                     last_minimum_interval_us.load(), uncappedProbe);
+            LOG_INFO("GTXLab XeLL interval probe: requested_us={} applied_us={} active={} configured={} forced={} opti_cap={:.2f}",
+                     requestedInterval, last_minimum_interval_us.load(), uncappedProbe,
+                     Config::Instance()->GTXLabXeLLUncappedProbe.value_or_default(), forced_mode, FrameLimit::targetFps());
         }
         else
         {

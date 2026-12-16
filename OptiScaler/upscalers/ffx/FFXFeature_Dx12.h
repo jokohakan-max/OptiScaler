@@ -25,6 +25,8 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
     ULONGLONG _dispatchWindowStart = 0, _lastDispatchTick = 0;
     unsigned _dispatchCount = 0, _dispatchGaps = 0, _dispatchLongGaps = 0;
     ULONGLONG _dispatchGapSum = 0, _dispatchGapMax = 0;
+    double _dispatchCpuSumMs = 0.0, _dispatchCpuMaxMs = 0.0;
+    unsigned _dispatchCpuSlow = 0;
 
     // Custom upscaler dll, nullptr for the regular FFX ones
     CustomFfxModule* _customUpscaler = nullptr;
