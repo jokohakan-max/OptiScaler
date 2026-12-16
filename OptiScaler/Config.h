@@ -797,7 +797,7 @@ class Config
     CustomOptional<bool> GTXLabXeFGUpscalerTransitionGuard { true };
     CustomOptional<bool> GTXLabXeFGFrameSlotGuard { true };
     CustomOptional<bool> GTXLabXeFGTemporalGuard { true };
-    CustomOptional<bool> GTXLabXeFGPerformanceRecovery { false };
+    CustomOptional<bool> GTXLabXeFGPerformanceRecovery { true };
     CustomOptional<bool> GTXLabXeFGRightSizeCapacity { true };
     CustomOptional<bool> GTXLabResourceIntelligenceTracker { true };
     CustomOptional<bool> GTXLabRITDetailedHeaps { false };

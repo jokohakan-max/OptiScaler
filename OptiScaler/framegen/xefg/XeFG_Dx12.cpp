@@ -876,6 +876,10 @@ void XeFG_Dx12::ObserveRecoveryTransition()
     const auto now = GetTickCount64();
     const auto previousPresent = _recoveryLastPresentMs;
     _recoveryLastPresentMs = now;
+    if (previousPresent == 0)
+        LOG_INFO("GTXLab recovery configuration: enabled={} input={} minimum_slow_ms=55 relative_threshold=1.35",
+                 Config::Instance()->GTXLabXeFGPerformanceRecovery.value_or_default(),
+                 static_cast<int>(state.activeFgInput));
     if (!Config::Instance()->GTXLabXeFGPerformanceRecovery.value_or_default() ||
         state.activeFgInput != FGInput::DLSSG || state.isShuttingDown)
         return;
@@ -884,7 +888,9 @@ void XeFG_Dx12::ObserveRecoveryTransition()
     if (epoch != _recoveryEpoch)
     {
         _recoveryEpoch = epoch;
-        ArmRecoveryEpisode(now, "upscaler_release");
+        // Do not freeze an untrained baseline during startup feature creation.
+        if (_recoveryBaselineSamples >= 3)
+            ArmRecoveryEpisode(now, "upscaler_release");
         _recoveryReadyMs = 0;
         _recoveryRequested = false;
         _recoverySlowWindows = _recoveryHealthyWindows = 0;
@@ -915,7 +921,9 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
 
     const auto now = GetTickCount64();
     const bool memoryFresh = _recoveryMemoryMs != 0 && now - _recoveryMemoryMs <= 10000;
-    const double threshold = std::max(70.0, 1.15 * _recoveryBaselineMs);
+    // Catch sustained large regressions sooner, while requiring a meaningful
+    // relative slowdown, fresh pressure evidence and the existing two windows.
+    const double threshold = std::max(55.0, 1.35 * _recoveryBaselineMs);
     if (_recoveryAttemptMs != 0 && !_recoveryReported && valid &&
         now - _recoveryAttemptMs >= 15000)
     {
