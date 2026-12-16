@@ -234,12 +234,19 @@ bool Reprojection_Dx12::Present()
 {
     auto fIndex = GetIndex();
 
-    auto mouseDeltaSinceSim = InputCollection::getInstance().readDeltaSinceSim(_frameCount);
-    LOG_TRACE("mouseDeltaSinceSim: x:{}, y:{}", mouseDeltaSinceSim.x, mouseDeltaSinceSim.y);
-
-    _timeSinceSimStart = Util::GetTimestamp() - mouseDeltaSinceSim.startTimestampNs;
-
-    _reprojectionActive = IsActive();
+    InputDelta mouseDeltaSinceSim {};
+    const bool matchingInput =
+        InputCollection::getInstance().tryReadDeltaSinceSim(_frameCount, mouseDeltaSinceSim);
+    const auto nowNs = Util::GetTimestamp();
+    _timeSinceSimStart = matchingInput && nowNs >= mouseDeltaSinceSim.startTimestampNs ?
+                             nowNs - mouseDeltaSinceSim.startTimestampNs : 0;
+    // No reprojection across missing, recycled or old simulation markers,
+    // background windows, or an explicit camera-history discontinuity.
+    const bool freshInput = matchingInput && nowNs >= mouseDeltaSinceSim.startTimestampNs &&
+                            _timeSinceSimStart <= 500000000ULL;
+    const bool foreground = _hwnd != nullptr && GetForegroundWindow() == _hwnd && !IsIconic(_hwnd);
+    const bool canWarp = IsActive() && !IsPaused() && freshInput && foreground && !_reset[fIndex];
+    _reprojectionActive = false;
 
     // 1. Dispatch custom UI and Hudless shaders
     if (Config::Instance()->FGDrawUIOverFG.value_or_default())
@@ -269,7 +276,7 @@ bool Reprojection_Dx12::Present()
     //     }
     // }
 
-    if (IsActive() && !IsPaused())
+    if (canWarp)
     {
         auto hudless = GetResource(FG_ResourceType::HudlessColor, fIndex);
         auto depth = GetResource(FG_ResourceType::Depth, fIndex);
@@ -289,6 +296,11 @@ bool Reprojection_Dx12::Present()
 
                 FilloutData data {};
                 FilloutReprojectionData(data, fIndex);
+                if (_gtxWarpNeedsReset)
+                {
+                    data.reset = true;
+                    data.hasPrevCamera = false;
+                }
                 data.depthWidth = (uint32_t) depth->width;
                 data.depthHeight = (uint32_t) depth->height;
 
@@ -314,13 +326,35 @@ bool Reprojection_Dx12::Present()
                 }
 
                 _reproject->FilloutStruct(data, params);
-                _reproject->Dispatch((IDXGISwapChain3*) _swapChain, commandList, params, hudless->GetResource(),
-                                     hudless->state, depth->GetResource(), depth->state, velocityResource,
-                                     velocityState);
+                const bool dispatched = _reproject->Dispatch(
+                    (IDXGISwapChain3*) _swapChain, commandList, params, hudless->GetResource(),
+                    hudless->state, depth->GetResource(), depth->state, velocityResource, velocityState);
 
-                _reprojectionActive = !_reproject->IsBypassed();
+                _reprojectionActive = dispatched && !_reproject->IsBypassed();
+                _gtxWarpNeedsReset = !dispatched;
             }
         }
+    }
+
+    if (_reprojectionActive)
+    {
+        ++_gtxWarpValid;
+        _gtxWarpAgeSumMs += static_cast<double>(_timeSinceSimStart) / 1000000.0;
+    }
+    else
+    {
+        ++_gtxWarpBypass;
+        _gtxWarpNeedsReset = true;
+    }
+    const auto reportNow = GetTickCount64();
+    if (reportNow - _gtxWarpLastReport >= 5000)
+    {
+        LOG_INFO("GTXLab Warp: active={} bypass={} sim_age_at_present_ms={:.2f}",
+                 _gtxWarpValid, _gtxWarpBypass,
+                 _gtxWarpValid ? _gtxWarpAgeSumMs / _gtxWarpValid : 0.0);
+        _gtxWarpValid = _gtxWarpBypass = 0;
+        _gtxWarpAgeSumMs = 0.0;
+        _gtxWarpLastReport = reportNow;
     }
 
     // 2. Execute the populated command lists

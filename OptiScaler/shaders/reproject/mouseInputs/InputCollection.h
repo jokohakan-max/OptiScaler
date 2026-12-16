@@ -63,6 +63,8 @@ class InputCollection
     std::shared_mutex simDeltasMutex;
 
     InputDelta simToPresentDeltas[8] {};
+    uint64_t simFrameIds[8] { UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX,
+                              UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX };
     InputDelta inProgressSimToSimDelta {}; // assumes only one in-flight sim
     InputDelta simToSimDeltas[8] {};       // just for reading
 
@@ -96,6 +98,7 @@ class InputCollection
 
     // Returns the mouse delta since sim start of the provided frame id
     InputDelta readDeltaSinceSim(uint64_t frameId);
+    bool tryReadDeltaSinceSim(uint64_t frameId, InputDelta& delta);
 
     // Returns the running mouse total at sim start of the provided frame id
     DirectX::XMINT2 readCumulativeAtSim(uint64_t frameId);

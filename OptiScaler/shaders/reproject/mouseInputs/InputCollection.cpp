@@ -57,6 +57,7 @@ void InputCollection::startCollectingForFrame(uint64_t frameId)
 
         auto index = frameId % 8;
         simToPresentDeltas[index] = { 0, 0, Util::GetTimestamp() };
+        simFrameIds[index] = frameId;
         simStartCumulative[index] = { (int32_t) cumulativeX, (int32_t) cumulativeY };
     }
 
@@ -73,6 +74,16 @@ InputDelta InputCollection::readDeltaSinceSim(uint64_t frameId)
 
     auto index = frameId % 8;
     return simToPresentDeltas[index];
+}
+
+bool InputCollection::tryReadDeltaSinceSim(uint64_t frameId, InputDelta& delta)
+{
+    std::shared_lock<std::shared_mutex> lock(mutex);
+    const auto index = frameId % 8;
+    if (simFrameIds[index] != frameId || simToPresentDeltas[index].startTimestampNs == 0)
+        return false;
+    delta = simToPresentDeltas[index];
+    return true;
 }
 
 DirectX::XMINT2 InputCollection::readCumulativeAtSim(uint64_t frameId)

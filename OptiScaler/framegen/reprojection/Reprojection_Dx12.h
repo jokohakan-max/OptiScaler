@@ -4,6 +4,11 @@
 
 class Reprojection_Dx12 : public virtual IFGFeature_Dx12
 {
+    bool _gtxWarpNeedsReset = true;
+    ULONGLONG _gtxWarpLastReport = 0;
+    unsigned _gtxWarpValid = 0, _gtxWarpBypass = 0;
+    double _gtxWarpAgeSumMs = 0.0;
+
   protected:
     void ReleaseObjects() override final;
     void CreateObjects(ID3D12Device* InDevice) override final;
