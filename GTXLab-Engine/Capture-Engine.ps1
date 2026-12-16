@@ -17,10 +17,12 @@ if(-not $p){
   if(-not $p){Write-Host 'Starfield was not detected within 10 minutes. Run again.';exit 1}
 }
 $gameId=$p.Id
-$dir=Join-Path ([Environment]::GetFolderPath('Desktop')) ('GTXLab-Engine-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+$gameId)
+$reportRoot=Join-Path $PSScriptRoot 'report'
+New-Item -ItemType Directory -Path $reportRoot -Force | Out-Null
+$dir=Join-Path $reportRoot ('GTXLab-Engine-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+$gameId)
 New-Item -ItemType Directory -Path $dir | Out-Null
 $meta=Join-Path $dir 'session.txt'
-@("GTXLab Engine Accelerator v0.1b","UTC start: $([DateTime]::UtcNow.ToString('o'))","PID: $gameId","Requested seconds: $Seconds","Logical processors: $([Environment]::ProcessorCount)") | Set-Content $meta
+@("GTXLab Engine Accelerator v0.1c","UTC start: $([DateTime]::UtcNow.ToString('o'))","PID: $gameId","Requested seconds: $Seconds","Logical processors: $([Environment]::ProcessorCount)") | Set-Content $meta
 try {
   $exe=$p.MainModule.FileName
   "Game file version: $([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion)" | Add-Content $meta
