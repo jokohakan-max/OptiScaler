@@ -27,8 +27,7 @@ namespace
 // uses 24 DWORDs. The shared host structs also have 256-byte CBV alignment for other APIs.
 constexpr UINT SharpenRootWords = 24;
 
-template <size_t Words, typename T>
-void BindSharpenConstants(ID3D12GraphicsCommandList* cmd, const T& constants)
+template <size_t Words, typename T> void BindSharpenConstants(ID3D12GraphicsCommandList* cmd, const T& constants)
 {
     static_assert(Words <= SharpenRootWords && Words * sizeof(UINT) <= sizeof(T));
     std::array<UINT, SharpenRootWords> data {};
@@ -37,6 +36,18 @@ void BindSharpenConstants(ID3D12GraphicsCommandList* cmd, const T& constants)
 }
 } // namespace
 
+void RCAS_Dx12::BindInputView(ID3D12Resource* input, FrameDescriptorHeap& heap)
+{
+    // Only our own scratch texture has a known lifetime. External inputs can
+    // recycle an address, so never reuse a descriptor across those calls.
+    const bool owned = input == _buffer;
+    if (owned && _inputViewReady[_counter])
+        return;
+
+    CreateShaderResourceView(_device, input, heap.GetSrvCPU(0));
+    _inputViewReady[_counter] = owned;
+}
+
 bool RCAS_Dx12::DispatchRCAS(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource,
                              ID3D12Resource* InMotionVectors, RcasConstants InConstants, ID3D12Resource* OutResource,
                              FrameDescriptorHeap& currentHeap)
@@ -44,7 +55,7 @@ bool RCAS_Dx12::DispatchRCAS(ID3D12GraphicsCommandList* InCmdList, ID3D12Resourc
     if (InMotionVectors == nullptr || _device == nullptr)
         return false;
 
-    CreateShaderResourceView(_device, InResource, currentHeap.GetSrvCPU(0));
+    BindInputView(InResource, currentHeap);
     CreateShaderResourceView(_device, InMotionVectors, currentHeap.GetSrvCPU(1));
     CreateUnorderedAccessView(_device, OutResource, currentHeap.GetUavCPU(0), 0);
 
@@ -83,7 +94,7 @@ bool RCAS_Dx12::DispatchDepthAdaptive(ID3D12PipelineState* pipelineState, ID3D12
     if (InDepth == nullptr || pipelineState == nullptr || _device == nullptr)
         return false;
 
-    CreateShaderResourceView(_device, InResource, currentHeap.GetSrvCPU(0));
+    BindInputView(InResource, currentHeap);
     CreateShaderResourceView(_device, InMotionVectors, currentHeap.GetSrvCPU(1));
     CreateShaderResourceView(_device, InDepth, currentHeap.GetSrvCPU(2));
     CreateUnorderedAccessView(_device, OutResource, currentHeap.GetUavCPU(0), 0);
@@ -222,7 +233,7 @@ bool RCAS_Dx12::DispatchNeural(SharpenShader InShader, OptiVariant InVariant, ID
     if (InMotionVectors == nullptr || pipelineState == nullptr || _device == nullptr)
         return false;
 
-    CreateShaderResourceView(_device, InResource, currentHeap.GetSrvCPU(0));
+    BindInputView(InResource, currentHeap);
     CreateShaderResourceView(_device, InMotionVectors, currentHeap.GetSrvCPU(1));
     CreateUnorderedAccessView(_device, OutResource, currentHeap.GetUavCPU(0), 0);
 
@@ -258,6 +269,9 @@ bool RCAS_Dx12::CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InS
 
     auto oldBuffer = _buffer;
     auto result = Shader_Dx12::CreateBufferResource(InDevice, InSource, InState, &_buffer, resourceFlags);
+
+    if (!result || _buffer != oldBuffer)
+        _inputViewReady.fill(false);
 
     if (result && _buffer != oldBuffer)
     {

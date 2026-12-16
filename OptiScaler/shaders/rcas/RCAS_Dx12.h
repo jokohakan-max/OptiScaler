@@ -1,6 +1,7 @@
 #pragma once
 #include "RCAS_Common.h"
 
+#include <array>
 #include <d3d12.h>
 #include <d3dx/d3dx12.h>
 #include <shaders/Shader_Dx12Utils.h>
@@ -12,6 +13,8 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
 {
   private:
     FrameDescriptorHeap _frameHeaps[RCAS_NUM_OF_HEAPS];
+    std::array<bool, RCAS_NUM_OF_HEAPS> _inputViewReady {};
+    void BindInputView(ID3D12Resource* input, FrameDescriptorHeap& heap);
 
     ID3D12Resource* _buffer = nullptr;
     D3D12_RESOURCE_STATES _bufferState = D3D12_RESOURCE_STATE_COMMON;

@@ -139,7 +139,8 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
     {
         const D3D12_RESOURCE_BARRIER barriers[] = {
             CD3DX12_RESOURCE_BARRIER::Transition(_exposure, _exposureState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-            dataBarrier };
+            dataBarrier
+        };
         InCmdList->ResourceBarrier(_countof(barriers), barriers);
         _exposureState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     }
