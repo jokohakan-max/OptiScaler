@@ -12,6 +12,7 @@
 struct RcasConstants
 {
     float Sharpness;
+    bool GtxUpPlus = false;
 
     float MvScaleX;
     float MvScaleY;
@@ -55,6 +56,7 @@ class RCAS_Common
   protected:
     // Called by Dispatch with the shader it runs, after the fallbacks
     void SetTimedShader(SharpenShader InShader, OptiVariant InVariant = OptiVariant::Fp32Natural);
+    void SetUpPlusTimedShader() { _timedShaderName = "GTXLab UP+ Edge"; }
 
     struct alignas(256) InternalConstants
     {
