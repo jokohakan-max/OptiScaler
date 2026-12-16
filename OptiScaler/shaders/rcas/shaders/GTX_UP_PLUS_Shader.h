@@ -75,8 +75,8 @@ void CSMain(uint3 DTid : SV_DispatchThreadID)
         }
 
         // Clamp motion texture reads to valid range
-        mvCoord.x = clamp(mvCoord.x, 0, maxPixel.x);
-        mvCoord.y = clamp(mvCoord.y, 0, maxPixel.y);
+        mvCoord.x = clamp(mvCoord.x, 0, max(MotionWidth - 1, 0));
+        mvCoord.y = clamp(mvCoord.y, 0, max(MotionHeight - 1, 0));
 
         mv = Motion.Load(int3(mvCoord, 0)).rg;
 
