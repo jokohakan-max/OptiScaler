@@ -51,6 +51,9 @@ using PFN_CreateSampler2 = rewrite_signature<decltype(&ID3D12Device11::CreateSam
 using PFN_CreateCommittedResource = rewrite_signature<decltype(&ID3D12Device::CreateCommittedResource)>::type;
 using PFN_CreatePlacedResource = rewrite_signature<decltype(&ID3D12Device::CreatePlacedResource)>::type;
 using PFN_CreateHeap = rewrite_signature<decltype(&ID3D12Device::CreateHeap)>::type;
+using PFN_MakeResident = rewrite_signature<decltype(&ID3D12Device::MakeResident)>::type;
+using PFN_Evict = rewrite_signature<decltype(&ID3D12Device::Evict)>::type;
+using PFN_EnqueueMakeResident = rewrite_signature<decltype(&ID3D12Device3::EnqueueMakeResident)>::type;
 using PFN_SetResidencyPriority = rewrite_signature<decltype(&ID3D12Device1::SetResidencyPriority)>::type;
 using PFN_CreateRootSignature = rewrite_signature<decltype(&ID3D12Device::CreateRootSignature)>::type;
 using PFN_CreateComputePipelineState = rewrite_signature<decltype(&ID3D12Device::CreateComputePipelineState)>::type;
@@ -80,6 +83,9 @@ static PFN_CheckFeatureSupport o_CheckFeatureSupport = nullptr;
 static PFN_CreateCommittedResource o_CreateCommittedResource = nullptr;
 static PFN_CreatePlacedResource o_CreatePlacedResource = nullptr;
 static PFN_CreateHeap o_CreateHeap = nullptr;
+static PFN_MakeResident o_MakeResident = nullptr;
+static PFN_Evict o_Evict = nullptr;
+static PFN_EnqueueMakeResident o_EnqueueMakeResident = nullptr;
 static PFN_SetResidencyPriority o_SetResidencyPriority = nullptr;
 static PFN_GetResourceAllocationInfo o_GetResourceAllocationInfo = nullptr;
 static PFN_CreateRootSignature o_CreateRootSignature = nullptr;
@@ -1886,6 +1892,62 @@ std::atomic<uint64_t> ritObserved { 0 }, ritSmall { 0 }, ritUnknown { 0 }, ritFa
 std::atomic<uint64_t> ritLastReport { 0 };
 thread_local unsigned ritCreateDepth = 0;
 
+// Observation only: API request duration is not GPU residency or completion.
+struct ResidencyStats
+{
+    std::atomic<uint64_t> calls { 0 }, objects { 0 }, failures { 0 }, ticks { 0 }, maxTicks { 0 };
+};
+ResidencyStats residencyStats[3];
+thread_local unsigned residencyDepth = 0;
+struct ResidencyScope
+{
+    bool outer = residencyDepth++ == 0;
+    LARGE_INTEGER start {};
+    ResidencyScope()
+    {
+        if (outer)
+            QueryPerformanceCounter(&start);
+    }
+    ~ResidencyScope() { --residencyDepth; }
+    void Record(size_t kind, UINT count, HRESULT hr) const
+    {
+        if (!outer)
+            return;
+        LARGE_INTEGER end {};
+        QueryPerformanceCounter(&end);
+        const auto elapsed = static_cast<uint64_t>(end.QuadPart - start.QuadPart);
+        auto& stats = residencyStats[kind];
+        stats.calls.fetch_add(1, std::memory_order_relaxed);
+        stats.objects.fetch_add(count, std::memory_order_relaxed);
+        if (FAILED(hr))
+            stats.failures.fetch_add(1, std::memory_order_relaxed);
+        stats.ticks.fetch_add(elapsed, std::memory_order_relaxed);
+        auto peak = stats.maxTicks.load(std::memory_order_relaxed);
+        while (elapsed > peak &&
+               !stats.maxTicks.compare_exchange_weak(peak, elapsed, std::memory_order_relaxed)) {}
+    }
+};
+
+void ReportResidencyRequests()
+{
+    LARGE_INTEGER frequency {};
+    if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0)
+        return;
+    const char* names[] = { "make_resident", "evict", "enqueue_make_resident" };
+    for (size_t i = 0; i < 3; ++i)
+    {
+        auto& stats = residencyStats[i];
+        const auto calls = stats.calls.exchange(0, std::memory_order_relaxed);
+        const auto objects = stats.objects.exchange(0, std::memory_order_relaxed);
+        const auto failures = stats.failures.exchange(0, std::memory_order_relaxed);
+        const auto ticks = stats.ticks.exchange(0, std::memory_order_relaxed);
+        const auto peak = stats.maxTicks.exchange(0, std::memory_order_relaxed);
+        LOG_INFO("GTXLab residency requests: api={} calls={} objects={} failures={} cpu_total_ms={:.3f} cpu_max_ms={:.3f}",
+                 names[i], calls, objects, failures, ticks * 1000.0 / frequency.QuadPart,
+                 peak * 1000.0 / frequency.QuadPart);
+    }
+}
+
 struct RitCreateScope
 {
     bool outer = ritCreateDepth++ == 0;
@@ -2262,6 +2324,7 @@ void D3D12Hooks::ReportResourceIntelligence(uint64_t localBytes, uint64_t budget
     auto last = ritLastReport.load(std::memory_order_relaxed);
     if (now - last < 5000 || !ritLastReport.compare_exchange_strong(last, now))
         return;
+    ReportResidencyRequests();
     constexpr uint64_t MiB = 1024ull * 1024;
     uint64_t total = 0;
     for (size_t s = 0; s < RitSources; ++s)
@@ -2319,6 +2382,33 @@ static HRESULT hkCreateCommittedResource(ID3D12Device* device, const D3D12_HEAP_
                                                    pOptimizedClearValue, riidResource, ppvResource);
     if (ritScope.outer && SUCCEEDED(result) && ppvResource && *ppvResource && RitEnabled())
         RitCommitted(device, pHeapProperties, pDesc, static_cast<IUnknown*>(*ppvResource), caller);
+    return result;
+}
+
+VALIDATE_HOOK(hkMakeResident, PFN_MakeResident)
+static HRESULT hkMakeResident(ID3D12Device* device, UINT count, ID3D12Pageable* const* objects)
+{
+    ResidencyScope scope;
+    const auto result = o_MakeResident(device, count, objects);
+    scope.Record(0, count, result);
+    return result;
+}
+
+VALIDATE_HOOK(hkEvict, PFN_Evict)
+static HRESULT hkEvict(ID3D12Device* device, UINT count, ID3D12Pageable* const* objects)
+{
+    ResidencyScope scope;
+    const auto result = o_Evict(device, count, objects);
+    scope.Record(1, count, result);
+    return result;
+}
+
+VALIDATE_HOOK(hkEnqueueMakeResident, PFN_EnqueueMakeResident)
+static HRESULT hkEnqueueMakeResident(ID3D12Device3* device, D3D12_RESIDENCY_FLAGS flags, UINT count, ID3D12Pageable* const* objects, ID3D12Fence* fence, UINT64 value)
+{
+    ResidencyScope scope;
+    const auto result = o_EnqueueMakeResident(device, flags, count, objects, fence, value);
+    scope.Record(2, count, result);
     return result;
 }
 
@@ -2872,6 +2962,19 @@ static void HookToDevice(ID3D12Device* InDevice)
     o_GetResourceAllocationInfo = ueSpoof ? (PFN_GetResourceAllocationInfo) pVTable[25] : nullptr;
     o_CreateCommittedResource = (ueSpoof || rit) ? (PFN_CreateCommittedResource) pVTable[27] : nullptr;
     o_CreateHeap = rit ? (PFN_CreateHeap) pVTable[28] : nullptr;
+    o_MakeResident = rit ? (PFN_MakeResident) pVTable[34] : nullptr;
+    o_Evict = rit ? (PFN_Evict) pVTable[35] : nullptr;
+    o_EnqueueMakeResident = nullptr;
+    if (rit)
+    {
+        ID3D12Device3* device3 = nullptr;
+        if (SUCCEEDED((realDevice != nullptr ? realDevice : InDevice)->QueryInterface(IID_PPV_ARGS(&device3))) &&
+            device3 != nullptr)
+        {
+            o_EnqueueMakeResident = (PFN_EnqueueMakeResident) (*(PVOID**) device3)[50];
+            device3->Release();
+        }
+    }
     o_CreatePlacedResource = (ueSpoof || RitDetailedEnabled()) ? (PFN_CreatePlacedResource) pVTable[29] : nullptr;
 
     ID3D12Device1* device12_1 = nullptr;
@@ -2921,6 +3024,12 @@ static void HookToDevice(ID3D12Device* InDevice)
             DetourAttach(&(PVOID&) o_CreateCommittedResource, hkCreateCommittedResource);
         if (o_CreateHeap != nullptr)
             DetourAttach(&(PVOID&) o_CreateHeap, hkCreateHeap);
+        if (o_MakeResident != nullptr)
+            DetourAttach(&(PVOID&) o_MakeResident, hkMakeResident);
+        if (o_Evict != nullptr)
+            DetourAttach(&(PVOID&) o_Evict, hkEvict);
+        if (o_EnqueueMakeResident != nullptr)
+            DetourAttach(&(PVOID&) o_EnqueueMakeResident, hkEnqueueMakeResident);
         if (o_CreatePlacedResource != nullptr)
             DetourAttach(&(PVOID&) o_CreatePlacedResource, hkCreatePlacedResource);
 
@@ -2946,6 +3055,9 @@ static void HookToDevice(ID3D12Device* InDevice)
             o_CreateComputePipelineState = nullptr;
             o_CreateCommittedResource = nullptr;
             o_CreateHeap = nullptr;
+            o_MakeResident = nullptr;
+            o_Evict = nullptr;
+            o_EnqueueMakeResident = nullptr;
             o_CreatePlacedResource = nullptr;
             o_GetResourceAllocationInfo = nullptr;
         }
@@ -2954,6 +3066,8 @@ static void HookToDevice(ID3D12Device* InDevice)
             LOG_INFO("GTXLab RIT enabled: committed={} explicit_heap={} placed={} min_KiB={} max_live_records={}",
                      o_CreateCommittedResource != nullptr, o_CreateHeap != nullptr, o_CreatePlacedResource != nullptr,
                      RitMinBytes / 1024, RitMaxRecords);
+            LOG_INFO("GTXLab residency hooks: make_resident={} evict={} enqueue={}",
+                     o_MakeResident != nullptr, o_Evict != nullptr, o_EnqueueMakeResident != nullptr);
         }
     }
 
@@ -3046,6 +3160,12 @@ static void UnhookDevice()
 
     if (o_CreateHeap != nullptr)
         DetourDetach(&(PVOID&) o_CreateHeap, hkCreateHeap);
+    if (o_MakeResident != nullptr)
+        DetourDetach(&(PVOID&) o_MakeResident, hkMakeResident);
+    if (o_Evict != nullptr)
+        DetourDetach(&(PVOID&) o_Evict, hkEvict);
+    if (o_EnqueueMakeResident != nullptr)
+        DetourDetach(&(PVOID&) o_EnqueueMakeResident, hkEnqueueMakeResident);
 
     if (o_CreatePlacedResource != nullptr)
         DetourDetach(&(PVOID&) o_CreatePlacedResource, hkCreatePlacedResource);
@@ -3066,6 +3186,9 @@ static void UnhookDevice()
         o_CheckFeatureSupport = nullptr;
         o_CreateCommittedResource = nullptr;
         o_CreateHeap = nullptr;
+        o_MakeResident = nullptr;
+        o_Evict = nullptr;
+        o_EnqueueMakeResident = nullptr;
         o_CreatePlacedResource = nullptr;
         o_GetResourceAllocationInfo = nullptr;
     }
@@ -3141,6 +3264,12 @@ void D3D12Hooks::Unhook()
 
     if (o_CreateHeap != nullptr)
         DetourDetach(&(PVOID&) o_CreateHeap, hkCreateHeap);
+    if (o_MakeResident != nullptr)
+        DetourDetach(&(PVOID&) o_MakeResident, hkMakeResident);
+    if (o_Evict != nullptr)
+        DetourDetach(&(PVOID&) o_Evict, hkEvict);
+    if (o_EnqueueMakeResident != nullptr)
+        DetourDetach(&(PVOID&) o_EnqueueMakeResident, hkEnqueueMakeResident);
 
     if (o_CreatePlacedResource != nullptr)
         DetourDetach(&(PVOID&) o_CreatePlacedResource, hkCreatePlacedResource);
@@ -3161,6 +3290,9 @@ void D3D12Hooks::Unhook()
         o_CheckFeatureSupport = nullptr;
         o_CreateCommittedResource = nullptr;
         o_CreateHeap = nullptr;
+        o_MakeResident = nullptr;
+        o_Evict = nullptr;
+        o_EnqueueMakeResident = nullptr;
         o_CreatePlacedResource = nullptr;
         o_GetResourceAllocationInfo = nullptr;
     }

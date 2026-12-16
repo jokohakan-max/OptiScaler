@@ -123,6 +123,13 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
     if (paramColor)
     {
+        if (!_firstDispatchLogged)
+        {
+            const auto desc = paramColor->GetDesc();
+            LOG_INFO("GTXLab FSR physical input: kind=color size={}x{} format={} mips={} samples={} effective={}x{}",
+                     desc.Width, desc.Height, static_cast<unsigned>(desc.Format), desc.MipLevels,
+                     desc.SampleDesc.Count, params.renderSize.width, params.renderSize.height);
+        }
         LOG_DEBUG("Color exist..");
 
         if (std::optional<int32_t> barrier = Config::Instance()->ColorResourceBarrier; barrier.has_value())
@@ -158,6 +165,13 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
     if (paramVelocity)
     {
+        if (!_firstDispatchLogged)
+        {
+            const auto desc = paramVelocity->GetDesc();
+            LOG_INFO("GTXLab FSR physical input: kind=motion size={}x{} format={} mips={} samples={} effective={}x{}",
+                     desc.Width, desc.Height, static_cast<unsigned>(desc.Format), desc.MipLevels,
+                     desc.SampleDesc.Count, params.renderSize.width, params.renderSize.height);
+        }
         LOG_DEBUG("MotionVectors exist..");
 
         if (std::optional<int32_t> barrier = Config::Instance()->MVResourceBarrier; barrier.has_value())
@@ -188,6 +202,13 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
     if (paramOutput)
     {
+        if (!_firstDispatchLogged)
+        {
+            const auto desc = paramOutput->GetDesc();
+            LOG_INFO("GTXLab FSR physical input: kind=output size={}x{} format={} mips={} samples={} effective={}x{}",
+                     desc.Width, desc.Height, static_cast<unsigned>(desc.Format), desc.MipLevels,
+                     desc.SampleDesc.Count, params.renderSize.width, params.renderSize.height);
+        }
         LOG_DEBUG("Output exist..");
 
         params.output = ffxApiGetResourceDX12(paramOutput, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -204,6 +225,13 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
     if (paramDepth)
     {
+        if (!_firstDispatchLogged)
+        {
+            const auto desc = paramDepth->GetDesc();
+            LOG_INFO("GTXLab FSR physical input: kind=depth size={}x{} format={} mips={} samples={} effective={}x{}",
+                     desc.Width, desc.Height, static_cast<unsigned>(desc.Format), desc.MipLevels,
+                     desc.SampleDesc.Count, params.renderSize.width, params.renderSize.height);
+        }
         LOG_DEBUG("Depth exist..");
 
         if (std::optional<int32_t> barrier = Config::Instance()->DepthResourceBarrier; barrier.has_value())
@@ -532,7 +560,12 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
     LOG_DEBUG("Dispatch!!");
     if (!_firstDispatchLogged)
+    {
+        LOG_INFO("GTXLab FSR context dimensions: max_render={}x{} dispatch_render={}x{} dispatch_output={}x{}",
+                 _contextDesc.maxRenderSize.width, _contextDesc.maxRenderSize.height,
+                 params.renderSize.width, params.renderSize.height, params.upscaleSize.width, params.upscaleSize.height);
         LogLifecycleMemory("before-first-ffx-dispatch");
+    }
     auto result = FfxApiProxy::D3D12_Dispatch(&_context, &params.header);
     if (!_firstDispatchLogged && result == FFX_API_RETURN_OK)
     {
