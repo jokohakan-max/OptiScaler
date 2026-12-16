@@ -144,7 +144,7 @@ class IFGFeature
 
     int GetIndex();
     int GetIndexWillBeDispatched();
-    UINT64 StartNewFrame(UINT64 minimumFrame = 0);
+    UINT64 StartNewFrame();
 
     bool IsResourceReady(FG_ResourceType type, int index = -1);
 

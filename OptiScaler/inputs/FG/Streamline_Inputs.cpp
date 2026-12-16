@@ -4,8 +4,6 @@
 #include <resource_tracking/ResTrack_dx12.h>
 #include <magic_enum.hpp>
 
-static bool UseXeFGFrameSlotGuard();
-
 void Sl_Inputs::CheckForFrame(IFGFeature* fg, uint32_t frameId)
 {
     std::scoped_lock lock(_frameBoundaryMutex);
@@ -34,16 +32,7 @@ void Sl_Inputs::CheckForFrame(IFGFeature* fg, uint32_t frameId)
         _isFrameFinished = false;
         //_lastPresentFrameId = frameId - 1;
 
-        // The present marker can jump over tokens during a loading transition.
-        // Align the internal frame before preparing its slot, not after tagging.
-        if (UseXeFGFrameSlotGuard() && static_cast<UINT64>(frameId) > fg->FrameCount() + 1)
-        {
-            for (auto& token : _frameIdIndex)
-                token = UINT32_MAX;
-            LOG_INFO("GTXLab XeFG token jump: preparing fresh slot for token={} after frame={}",
-                     frameId, fg->FrameCount());
-        }
-        fg->StartNewFrame(UseXeFGFrameSlotGuard() ? static_cast<UINT64>(frameId) : 0);
+        fg->StartNewFrame();
         _currentIndex = fg->GetIndex();
         _currentFrameId = frameId;
         _frameIdIndex[_currentIndex] = _currentFrameId;
@@ -535,35 +524,5 @@ void Sl_Inputs::markPresent(uint64_t frameId)
     _lastPresentFrameId = static_cast<uint32_t>(frameId);
 
     if (auto fg = State::Instance().CurrentFG(); fg != nullptr)
-    {
-        if (!UseXeFGFrameSlotGuard())
-        {
-            fg->SetFrameCount(frameId);
-            return;
-        }
-
-        // A present-only token must not move the counter onto an unprepared
-        // four-slot resource entry. Initialize the frame before dispatch and
-        // leave the existing missing-input guard responsible for bypass.
-        if (frameId > fg->FrameCount())
-        {
-            for (auto& token : _frameIdIndex)
-                token = UINT32_MAX;
-            LOG_INFO("GTXLab XeFG present-only token: preparing empty slot for token={} after frame={}",
-                     frameId, fg->FrameCount());
-            fg->StartNewFrame(frameId);
-            _currentIndex = fg->GetIndex();
-            _currentFrameId = static_cast<uint32_t>(frameId);
-            _frameIdIndex[_currentIndex] = _currentFrameId;
-        }
-
-        // Only select an older present when its explicit token still maps to
-        // the exact internal frame; never rewind the producer counter.
-        if (frameId == fg->FrameCount() ||
-            (frameId < fg->FrameCount() && fg->FrameCount() - frameId < BUFFER_COUNT &&
-             _frameIdIndex[frameId % BUFFER_COUNT] == static_cast<uint32_t>(frameId)))
-            fg->SetPresentFrame(frameId);
-        else
-            fg->SetPresentFrame(0);
-    }
+        fg->SetFrameCount(frameId);
 }
