@@ -660,6 +660,11 @@ void XeFG_Dx12::Activate()
 
             // FG back on: Dynamic MFG starts its averages over but keeps what it learned
             _dynamic.Restart();
+            if (_recoveryAttemptMs != 0 && !_recoveryResumeReported)
+            {
+                _recoveryResumeReported = true;
+                LOG_INFO("GTXLab recovery: XeFG re-enabled after {} ms", GetTickCount64() - _recoveryAttemptMs);
+            }
         }
 
         LOG_INFO("SetEnabled: true, result: {} ({})", magic_enum::enum_name(result), (UINT) result);
@@ -802,37 +807,59 @@ void XeFG_Dx12::SampleMemoryBudget()
                  nonLocal.Budget / MiB);
 }
 
+void XeFG_Dx12::ArmRecoveryEpisode(ULONGLONG now, const char* reason)
+{
+    // One recovery per episode, with a separate cooldown even if the scene changes again.
+    if (_recoveryStartedMs != 0 && now - _recoveryStartedMs <= 180000)
+        return;
+    if (_recoveryLastAttemptMs != 0 && now - _recoveryLastAttemptMs < 180000)
+        return;
+    _recoveryStartedMs = now;
+    _recoveryReadyMs = 0;
+    _recoveryAttemptMs = 0;
+    _recoveryAttempted = _recoveryReported = _recoveryRequested = _recoveryResumeReported = false;
+    _recoverySlowWindows = _recoveryHealthyWindows = 0;
+    LOG_INFO("GTXLab recovery armed: reason={} epoch={} baseline_ms={:.2f} baseline_over_MiB={}",
+             reason, _recoveryEpoch, _recoveryBaselineMs, _recoveryBaselineOverBytes / (1024ull * 1024));
+}
+
 void XeFG_Dx12::ObserveRecoveryTransition()
 {
     auto& state = State::Instance();
+    const auto now = GetTickCount64();
+    const auto previousPresent = _recoveryLastPresentMs;
+    _recoveryLastPresentMs = now;
     if (!Config::Instance()->GTXLabXeFGPerformanceRecovery.value_or_default() ||
         state.activeFgInput != FGInput::DLSSG || state.isShuttingDown)
         return;
 
     const auto epoch = state.gtxUpscalerReleaseEpoch.load();
-    const auto now = GetTickCount64();
     if (epoch != _recoveryEpoch)
     {
-        // Consecutive releases in the same menu/scene transition share one attempt.
-        // Preserve the pre-transition baseline across closely spaced recreations.
-        if (_recoveryStartedMs == 0 || now - _recoveryStartedMs > 180000)
-        {
-            _recoveryStartedMs = now;
-            _recoveryAttempted = false;
-            _recoveryReported = false;
-            _recoveryAttemptMs = 0;
-        }
         _recoveryEpoch = epoch;
+        ArmRecoveryEpisode(now, "upscaler_release");
         _recoveryReadyMs = 0;
         _recoveryRequested = false;
-        _recoverySlowWindows = 0;
+        _recoverySlowWindows = _recoveryHealthyWindows = 0;
+    }
+    // A building exit can interrupt delivery without changing the NGX handle.
+    // Do not treat a gap alone as proof of a fault: sustained foreground slowdown
+    // and recent DXGI memory pressure are still required before any SDK action.
+    if (_recoveryBaselineSamples >= 3 && previousPresent != 0 && now - previousPresent >= 1000)
+    {
+        DWORD pid = 0;
+        const auto foreground = GetForegroundWindow();
+        if (foreground != nullptr)
+            GetWindowThreadProcessId(foreground, &pid);
+        if (pid == GetCurrentProcessId())
+            ArmRecoveryEpisode(now, "present_gap");
     }
     if (_recoveryStartedMs != 0 && _recoveryReadyMs == 0 &&
         !state.GtxUpscalerTransitionPending())
         _recoveryReadyMs = now;
 }
 
-void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid)
+void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, bool foreground)
 {
     auto& state = State::Instance();
     if (!Config::Instance()->GTXLabXeFGPerformanceRecovery.value_or_default() ||
@@ -840,6 +867,8 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid)
         return;
 
     const auto now = GetTickCount64();
+    const bool memoryFresh = _recoveryMemoryMs != 0 && now - _recoveryMemoryMs <= 10000;
+    const double threshold = std::max(70.0, 1.15 * _recoveryBaselineMs);
     if (_recoveryAttemptMs != 0 && !_recoveryReported && valid &&
         now - _recoveryAttemptMs >= 15000)
     {
@@ -849,38 +878,74 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid)
                  _recoveryOverBytes / (1024ull * 1024));
     }
 
-    if (_recoveryStartedMs == 0 || now - _recoveryStartedMs > 180000)
+    if (_recoveryStartedMs != 0 && now - _recoveryStartedMs > 180000)
     {
-        if (valid)
-            _recoveryBaselineMs = _recoveryBaselineMs > 0.0 ?
-                                      0.75 * _recoveryBaselineMs + 0.25 * meanMs : meanMs;
-        _recoverySlowWindows = 0;
+        _recoveryStartedMs = _recoveryReadyMs = 0;
+        _recoverySlowWindows = _recoveryHealthyWindows = 0;
         _recoveryRequested = false;
+    }
+
+    // The existing game/Opti timing samples also expose stalls that do not
+    // manifest as a gap between calls to our Present hook.
+    if (_recoveryBaselineSamples >= 3 && foreground && maxMs >= 1000.0)
+        ArmRecoveryEpisode(now, "frame_timing_gap");
+
+    // Independently arm on a large increase over the recent memory-pressure
+    // baseline and a degraded clean timing window, even with no visible gap.
+    if (_recoveryBaselineSamples >= 3 && valid && memoryFresh &&
+        _recoveryOverBytes >= 192ull * 1024 * 1024 &&
+        _recoveryOverBytes >= _recoveryBaselineOverBytes &&
+        _recoveryOverBytes - _recoveryBaselineOverBytes >= 128ull * 1024 * 1024 &&
+        meanMs >= threshold)
+        ArmRecoveryEpisode(now, "memory_growth");
+
+    if (_recoveryStartedMs == 0)
+    {
+        if (valid && memoryFresh)
+        {
+            _recoveryBaselineMs = _recoveryBaselineSamples != 0 ?
+                                      0.75 * _recoveryBaselineMs + 0.25 * meanMs : meanMs;
+            _recoveryBaselineOverBytes = _recoveryBaselineSamples != 0 ?
+                                             (_recoveryBaselineOverBytes * 3 + _recoveryOverBytes) / 4 :
+                                             _recoveryOverBytes;
+            _recoveryBaselineSamples = std::min(_recoveryBaselineSamples + 1, 100u);
+        }
         return;
     }
+
+    // A scene change that settles back near its old baseline is not a stuck
+    // episode. Re-arm later without waiting three minutes if no attempt occurred.
+    if (!_recoveryAttempted && valid && _recoveryBaselineSamples >= 3 &&
+        meanMs <= 1.10 * _recoveryBaselineMs)
+    {
+        if (++_recoveryHealthyWindows >= 3)
+        {
+            LOG_INFO("GTXLab recovery cleared: gameplay returned near baseline");
+            _recoveryStartedMs = _recoveryReadyMs = 0;
+            _recoveryRequested = false;
+            _recoverySlowWindows = _recoveryHealthyWindows = 0;
+            return;
+        }
+    }
+    else
+        _recoveryHealthyWindows = 0;
 
     if (_recoveryAttempted || _recoveryReadyMs == 0 || now - _recoveryReadyMs < 5000 ||
-        state.GtxUpscalerTransitionPending() || !valid || _recoveryBaselineMs <= 0.0 ||
-        _recoveryMemoryMs == 0 || now - _recoveryMemoryMs > 10000 ||
-        _recoveryOverBytes < 64ull * 1024 * 1024 || FrameLimit::targetFps() > 0.0f ||
-        !IsGenerating() || _generationOff)
+        state.GtxUpscalerTransitionPending() || !valid || _recoveryBaselineSamples < 3 ||
+        !memoryFresh || _recoveryOverBytes < 64ull * 1024 * 1024 ||
+        FrameLimit::targetFps() > 0.0f || !IsGenerating() || _generationOff)
     {
-        // A window can be invalid for legitimate reasons (menu/loading or foreground change).
-        // Report the gate only during the bounded transition episode.
         if (!_recoveryAttempted)
-            LOG_INFO("GTXLab recovery gate: epoch={} valid={} ready_ms={} pending={} baseline_ms={:.2f} over_MiB={} memory_fresh={} cap={:.2f} generating={} generation_off={}",
+            LOG_INFO("GTXLab recovery gate: epoch={} valid={} ready_ms={} pending={} baseline_ms={:.2f} baseline_samples={} over_MiB={} memory_fresh={} cap={:.2f} generating={} generation_off={}",
                      _recoveryEpoch, valid, _recoveryReadyMs == 0 ? 0ull : now - _recoveryReadyMs,
-                     state.GtxUpscalerTransitionPending(), _recoveryBaselineMs,
-                     _recoveryOverBytes / (1024ull * 1024),
-                     _recoveryMemoryMs != 0 && now - _recoveryMemoryMs <= 10000,
-                     FrameLimit::targetFps(), IsGenerating(), _generationOff);
+                     state.GtxUpscalerTransitionPending(), _recoveryBaselineMs, _recoveryBaselineSamples,
+                     _recoveryOverBytes / (1024ull * 1024), memoryFresh, FrameLimit::targetFps(),
+                     IsGenerating(), _generationOff);
         _recoverySlowWindows = 0;
         _recoveryRequested = false;
         return;
     }
 
-    // Require two consecutive clean five-second windows: not a single menu/loading stall.
-    const double threshold = std::max(70.0, 1.15 * _recoveryBaselineMs);
     LOG_INFO("GTXLab recovery window: epoch={} mean_ms={:.2f} baseline_ms={:.2f} threshold_ms={:.2f} over_MiB={} preceding_slow_windows={}",
              _recoveryEpoch, meanMs, _recoveryBaselineMs, threshold,
              _recoveryOverBytes / (1024ull * 1024), _recoverySlowWindows);
@@ -916,6 +981,7 @@ bool XeFG_Dx12::TryPerformanceRecovery()
         return false;
 
     _recoveryAttempted = true;
+    _recoveryLastAttemptMs = now;
     // Normal SDK disable and existing 10-frame pause. Never destroy the swapchain,
     // game heaps, SDK context or active GPU resources to force recovery.
     Deactivate();
@@ -994,7 +1060,9 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
     const bool recoveryValid = gameCount >= 15 && _invalidGameTimes == 0 && _timingFallbacks == 0 &&
                                _gameTimeMax < 250.0 && foregroundPid == GetCurrentProcessId() &&
                                window != nullptr && !IsIconic(window);
-    ObserveRecoveryWindow(gameCount ? _gameTimeSum / gameCount : 0.0, recoveryValid);
+    ObserveRecoveryWindow(gameCount ? _gameTimeSum / gameCount : 0.0, recoveryValid,
+                          std::max(_gameTimeMax, _optiTimeMax),
+                          foregroundPid == GetCurrentProcessId() && window != nullptr && !IsIconic(window));
     _gameDeltaCount = 0;
     _gameDeltaSum = _gameDeltaMax = 0.0;
     _lastTimingReportMs = now;
@@ -1527,7 +1595,10 @@ void XeFG_Dx12::ReleaseObjects()
     _recoveryStartedMs = _recoveryReadyMs = _recoveryAttemptMs = 0;
     _recoveryBaselineMs = _recoveryBeforeMs = 0.0;
     _recoverySlowWindows = 0;
-    _recoveryRequested = _recoveryAttempted = _recoveryReported = false;
+    _recoveryRequested = _recoveryAttempted = _recoveryReported = _recoveryResumeReported = false;
+    _recoveryLastPresentMs = 0;
+    _recoveryBaselineOverBytes = 0;
+    _recoveryBaselineSamples = _recoveryHealthyWindows = 0;
     _recoveryEpoch = State::Instance().gtxUpscalerReleaseEpoch.load();
 
     for (size_t i = 0; i < BUFFER_COUNT; i++)

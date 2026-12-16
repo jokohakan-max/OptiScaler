@@ -46,8 +46,13 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     double _recoveryBaselineMs = 0.0, _recoveryBeforeMs = 0.0;
     unsigned _recoverySlowWindows = 0;
     bool _recoveryRequested = false, _recoveryAttempted = false, _recoveryReported = false;
+    ULONGLONG _recoveryLastPresentMs = 0, _recoveryLastAttemptMs = 0;
+    UINT64 _recoveryBaselineOverBytes = 0;
+    unsigned _recoveryBaselineSamples = 0, _recoveryHealthyWindows = 0;
+    bool _recoveryResumeReported = false;
+    void ArmRecoveryEpisode(ULONGLONG now, const char* reason);
     void ObserveRecoveryTransition();
-    void ObserveRecoveryWindow(double meanMs, bool valid);
+    void ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, bool foreground);
     bool TryPerformanceRecovery();
 
     // Explicit XeFG copies only; the SDK's internal copies are not visible here.
