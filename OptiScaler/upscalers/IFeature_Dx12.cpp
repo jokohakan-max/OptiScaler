@@ -433,6 +433,22 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
         useRcas = true;
     }
 
+    // Opt-in at process launch, only for very low input/output ratios. Do not change
+    // other presets, output scaling, or the production branch. The existing RCAS
+    // pass is reused; when previously disabled it needs its normal scratch buffer.
+    static const bool upPlusRequested = [] {
+        wchar_t value[2] = {};
+        return GetEnvironmentVariableW(L"GTXLAB_UP_PLUS", value, 2) == 1 && value[0] == L'1';
+    }();
+    const bool useUpPlus = upPlusRequested &&
+        (upscaler == Upscaler::FFX || upscaler == Upscaler::XeSS) &&
+        !Config::Instance()->OutputScalingEnabled.value_or_default() &&
+        RenderWidth() > 0 && RenderHeight() > 0 && DisplayWidth() > 0 && DisplayHeight() > 0 &&
+        uint64_t(RenderWidth()) * 100 <= uint64_t(DisplayWidth()) * 38 &&
+        uint64_t(RenderHeight()) * 100 <= uint64_t(DisplayHeight()) * 38 &&
+        RCAS->EnsureUpPlusPipeline();
+    if (useUpPlus)
+        useRcas = true;
     if (!RCAS->IsInit())
         useRcas = false;
 
@@ -576,6 +592,7 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
 
                   RcasConstants rcasConstants {};
 
+                  rcasConstants.GtxUpPlus = useUpPlus;
                   rcasConstants.Sharpness = _actualSharpness.value_or(_sharpness);
                   rcasConstants.DepthIsLinear = DepthLinear();
                   rcasConstants.DepthIsReversed = DepthInverted();
@@ -591,7 +608,7 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
                   // GTXLab: only depth-aware sharpening consumes camera planes and depth.
                   const auto shader = Config::Instance()->SharpnessShader.value_or_default();
                   const bool needsDepth =
-                      shader == SharpenShader::DepthAwareDAS || shader == SharpenShader::DepthAware;
+                      !useUpPlus && (shader == SharpenShader::DepthAwareDAS || shader == SharpenShader::DepthAware);
                   if (needsDepth)
                   {
                       float nearPlane = 0.0f;
