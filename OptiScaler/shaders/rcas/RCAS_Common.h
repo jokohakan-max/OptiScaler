@@ -12,7 +12,6 @@
 struct RcasConstants
 {
     float Sharpness;
-    bool GtxUpPlus = false;
 
     float MvScaleX;
     float MvScaleY;
@@ -24,6 +23,7 @@ struct RcasConstants
     bool DepthIsReversed;
 
     bool IsHdr;
+    bool GtxUpPlus = false;
 };
 
 // OptiSharpen variants, each its own shader and pipeline with the preset compiled in (OPTI_MODEL). In OptiSharpenModel
