@@ -799,8 +799,13 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
 
     // GTXLab: reuse the centre colour for the output and the luminance tile.
     // Partial groups still fill the tile with clamped coordinates.
-    float4 source = Source.Load(int3(ClampCoord(p), 0));
-    s_luma[GTid.y + BORDER][GTid.x + BORDER] = TileLuma(source.rgb);
+    const int2 samplePos = ClampCoord(p);
+    float4 source = Source.Load(int3(samplePos, 0));
+    // Start the independent motion lookup before filling the halo. Only valid pixels
+    // use intensity, and the whole group still participates in the shared tile.
+    float intensity = ComputeAdaptiveSharpness(samplePos);
+    const float centreLuma = TileLuma(source.rgb);
+    s_luma[GTid.y + BORDER][GTid.x + BORDER] = centreLuma;
 
     // Top and bottom halo rows, then the two side strips. No overlapping writes.
     const uint horizontalHalo = 2 * BORDER * TILE;
@@ -830,7 +835,6 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     if (p.x >= DisplayWidth || p.y >= DisplayHeight)
         return;
     float3 c = source.rgb;
-    float intensity = ComputeAdaptiveSharpness(p);
 
     // Nothing to add, the debug views still need the network so they skip this
     if (intensity <= 0.0 && ViewMode == 0)
@@ -846,7 +850,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     taps[1] = s_luma[s.y - 1][s.x];
     taps[2] = s_luma[s.y - 1][s.x + 1];
     taps[3] = s_luma[s.y][s.x - 1];
-    taps[4] = s_luma[s.y][s.x];
+    taps[4] = centreLuma;
     taps[5] = s_luma[s.y][s.x + 1];
     taps[6] = s_luma[s.y + 1][s.x - 1];
     taps[7] = s_luma[s.y + 1][s.x];

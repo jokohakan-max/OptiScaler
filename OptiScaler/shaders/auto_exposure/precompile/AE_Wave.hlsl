@@ -28,7 +28,7 @@ static const float Fp16Max = 65504.0f;
 groupshared float WaveSums[64];
 groupshared uint WaveCount;
 
-float LogLuma(uint2 pos)
+float BoundedLuma(uint2 pos)
 {
     float4 color = Color.Load(int3(pos, 0));
     if (PassIndex == 2)
@@ -46,7 +46,39 @@ float LogLuma(uint2 pos)
     // Exposure is applied after FSR removes pre-exposure, so it has to be measured without it too
     const float3 rgb = max(0.0f, color.rgb) / PreExposure;
     const float luma = min(dot(rgb, float3(0.2126f, 0.7152f, 0.0722f)), Fp16Max);
-    return log(max(Epsilon, luma));
+    return max(Epsilon, luma);
+}
+
+float TileLogSum(uint2 pos)
+{
+    // The fused R11G11B10 path already replaces NaN and clamps infinity.
+    // For four bounded samples the product is in [1.38e-17, 1.85e19],
+    // safely in the normal FP32 range. Keep all four colour writes and
+    // use log(a*b*c*d) to compute the log sum with one transcendental.
+    [branch]
+    if (PassIndex == 2 && all(pos + uint2(16, 16) < RenderSize))
+    {
+        const float a = BoundedLuma(pos);
+        const float b = BoundedLuma(pos + uint2(16, 0));
+        const float c = BoundedLuma(pos + uint2(0, 16));
+        const float d = BoundedLuma(pos + uint2(16, 16));
+        return log((a * b) * (c * d));
+    }
+
+    // Partial tiles and the non-fused path retain the original per-sample math.
+    float sum = 0.0f;
+    [unroll]
+    for (uint y = 0; y < TILE; y += 16)
+    {
+        [unroll]
+        for (uint x = 0; x < TILE; x += 16)
+        {
+            const uint2 p = pos + uint2(x, y);
+            if (all(p < RenderSize))
+                sum += log(BoundedLuma(p));
+        }
+    }
+    return sum;
 }
 
 float GroupSum(float value, uint tid)
@@ -96,21 +128,7 @@ void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint tid : SV
 {
     if (PassIndex == 0 || PassIndex == 2)
     {
-        float sum = 0.0f;
-
-        [unroll]
-        for (uint y = 0; y < TILE; y += 16)
-        {
-            [unroll]
-            for (uint x = 0; x < TILE; x += 16)
-            {
-                const uint2 pos = gid.xy * TILE + gtid.xy + uint2(x, y);
-
-                if (all(pos < RenderSize))
-                    sum += LogLuma(pos);
-            }
-        }
-
+        const float sum = TileLogSum(gid.xy * TILE + gtid.xy);
         const float total = GroupSum(sum, tid);
 
         if (tid == 0)

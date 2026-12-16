@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <d3d12.h>
 #include <d3dx/d3dx12.h>
 #include <shaders/Shader_Dx12Utils.h>
@@ -23,6 +24,7 @@ class AE_Dx12 : public Shader_Dx12
     };
 
     FrameDescriptorHeap _frameHeaps[AE_NUM_OF_HEAPS];
+    std::array<bool, AE_NUM_OF_HEAPS> _dataViewReady {};
 
     // [0] smoothed log luma, [1..] per group sums
     ID3D12Resource* _data = nullptr;

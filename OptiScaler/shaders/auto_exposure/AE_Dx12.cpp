@@ -9,6 +9,7 @@
 #endif
 
 #include <Config.h>
+#include <cstddef>
 
 using Microsoft::WRL::ComPtr;
 
@@ -59,6 +60,7 @@ bool AE_Dx12::EnsureDataBuffer(uint32_t InElements)
 
     // Previous frames can still be using it
     DeferredRelease::Release(_data);
+    _dataViewReady.fill(false);
     _dataElements = 0;
     _historyValid = false;
 
@@ -108,14 +110,19 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
 
     CreateShaderResourceView(_device, InColor, currentHeap.GetSrvCPU(0));
 
-    D3D12_UNORDERED_ACCESS_VIEW_DESC dataUav {};
-    dataUav.Format = DXGI_FORMAT_UNKNOWN;
-    dataUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-    dataUav.Buffer.NumElements = _dataElements;
-    dataUav.Buffer.StructureByteStride = sizeof(float);
-    _device->CreateUnorderedAccessView(_data, nullptr, &dataUav, currentHeap.GetUavCPU(0));
+    // Only refresh this slot when it rotates back after allocation or growth.
+    // The other descriptor heaps can still be referenced by older command lists.
+    if (!_dataViewReady[_counter])
+    {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC dataUav {};
+        dataUav.Format = DXGI_FORMAT_UNKNOWN;
+        dataUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+        dataUav.Buffer.NumElements = _dataElements;
+        dataUav.Buffer.StructureByteStride = sizeof(float);
+        _device->CreateUnorderedAccessView(_data, nullptr, &dataUav, currentHeap.GetUavCPU(0));
+        _dataViewReady[_counter] = true;
+    }
 
-    CreateUnorderedAccessView(_device, _exposure, currentHeap.GetUavCPU(1), 0);
     if (FusedClampOutput != nullptr)
         CreateUnorderedAccessView(_device, FusedClampOutput, currentHeap.GetUavCPU(2), 0);
     else
@@ -126,11 +133,18 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
         _device->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, currentHeap.GetUavCPU(2));
     }
 
-    SetBufferState(InCmdList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, _exposure, &_exposureState);
-
-    // Previous pass 1 may still be reading the sums
+    // Keep the exposure transition and the dependency on the previous sums together.
     auto dataBarrier = CD3DX12_RESOURCE_BARRIER::UAV(_data);
-    InCmdList->ResourceBarrier(1, &dataBarrier);
+    if (_exposureState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+    {
+        const D3D12_RESOURCE_BARRIER barriers[] = {
+            CD3DX12_RESOURCE_BARRIER::Transition(_exposure, _exposureState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+            dataBarrier };
+        InCmdList->ResourceBarrier(_countof(barriers), barriers);
+        _exposureState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    }
+    else
+        InCmdList->ResourceBarrier(1, &dataBarrier);
 
     ID3D12DescriptorHeap* heaps[] = { currentHeap.GetHeapCSU() };
     InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
@@ -157,8 +171,8 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
     InCmdList->ResourceBarrier(1, &dataBarrier);
 
     // Average, temporal adaptation and exposure
-    constants.PassIndex = 1;
-    InCmdList->SetComputeRoot32BitConstants(0, sizeof(constants) / sizeof(uint32_t), &constants, 0);
+    // The first dispatch already supplied every other root constant.
+    InCmdList->SetComputeRoot32BitConstant(0, 1, offsetof(InternalConstants, PassIndex) / sizeof(uint32_t));
     InCmdList->Dispatch(1, 1, 1);
 
     SetBufferState(InCmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, _exposure, &_exposureState);
@@ -234,6 +248,8 @@ AE_Dx12::AE_Dx12(std::string InName, ID3D12Device* InDevice) : Shader_Dx12(InNam
             LOG_ERROR("[{0}] Failed to init heap", _name);
             return;
         }
+        // Owned for the lifetime of this pipeline, unlike the input and clamp textures.
+        CreateUnorderedAccessView(InDevice, _exposure, _frameHeaps[i].GetUavCPU(1), 0);
     }
 
     _init = true;

@@ -432,7 +432,8 @@ void Shader_Dx12::CreateRenderTargetView(ID3D12Device* device, ID3D12Resource* t
 
 bool Shader_Dx12::SetupRootSignature(ID3D12Device* InDevice, uint32_t srcCount, uint32_t uavCount, uint32_t cbvCount,
                                      uint32_t rtvCount, uint32_t samplerCount, uint32_t staticSamplerCount,
-                                     const D3D12_STATIC_SAMPLER_DESC* pStaticSamplers, D3D12_ROOT_SIGNATURE_FLAGS flags)
+                                     const D3D12_STATIC_SAMPLER_DESC* pStaticSamplers, D3D12_ROOT_SIGNATURE_FLAGS flags,
+                                     uint32_t rootConstantCount)
 {
     if (_init)
     {
@@ -458,11 +459,14 @@ bool Shader_Dx12::SetupRootSignature(ID3D12Device* InDevice, uint32_t srcCount, 
     if (_samplerCount > 0)
         _descriptorRanges.emplace_back(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, _samplerCount, 0);
 
-    CD3DX12_ROOT_PARAMETER1 rootParameter {};
-    rootParameter.InitAsDescriptorTable(static_cast<UINT>(_descriptorRanges.size()), _descriptorRanges.data());
+    CD3DX12_ROOT_PARAMETER1 parameters[2] {};
+    parameters[0].InitAsDescriptorTable(static_cast<UINT>(_descriptorRanges.size()), _descriptorRanges.data());
+    // Inline constants occupy the next free b-register. Existing table-only callers keep the same layout.
+    if (rootConstantCount != 0)
+        parameters[1].InitAsConstants(rootConstantCount, _cbvCount);
 
     CD3DX12_VERSIONED_ROOT_SIGNATURE_DESC rootSigDesc {};
-    rootSigDesc.Init_1_1(1, &rootParameter, staticSamplerCount, pStaticSamplers, flags);
+    rootSigDesc.Init_1_1(rootConstantCount != 0 ? 2 : 1, parameters, staticSamplerCount, pStaticSamplers, flags);
 
     ComPtr<ID3DBlob> errorBlob;
     ComPtr<ID3DBlob> signatureBlob;

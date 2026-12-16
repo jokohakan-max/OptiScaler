@@ -17,6 +17,26 @@
 
 #include <Config.h>
 
+#include <array>
+#include <cstddef>
+#include <cstring>
+
+namespace
+{
+// All sharpening shaders consume a scalar block at b0. The largest (depth adaptive)
+// uses 24 DWORDs. The shared host structs also have 256-byte CBV alignment for other APIs.
+constexpr UINT SharpenRootWords = 24;
+
+template <size_t Words, typename T>
+void BindSharpenConstants(ID3D12GraphicsCommandList* cmd, const T& constants)
+{
+    static_assert(Words <= SharpenRootWords && Words * sizeof(UINT) <= sizeof(T));
+    std::array<UINT, SharpenRootWords> data {};
+    std::memcpy(data.data(), &constants, Words * sizeof(UINT));
+    cmd->SetComputeRoot32BitConstants(1, SharpenRootWords, data.data(), 0);
+}
+} // namespace
+
 bool RCAS_Dx12::DispatchRCAS(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource,
                              ID3D12Resource* InMotionVectors, RcasConstants InConstants, ID3D12Resource* OutResource,
                              FrameDescriptorHeap& currentHeap)
@@ -40,17 +60,12 @@ bool RCAS_Dx12::DispatchRCAS(ID3D12GraphicsCommandList* InCmdList, ID3D12Resourc
 
     FillMotionConstants(constants, InConstants);
 
-    if (!CreateConstantsBuffer(_device, currentHeap, constants, currentHeap.GetCbvCPU(0)))
-    {
-        LOG_ERROR("[{0}] Failed to create a constants buffer", _name);
-        return false;
-    }
-
     ID3D12DescriptorHeap* heaps[] = { currentHeap.GetHeapCSU() };
     InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
     InCmdList->SetComputeRootSignature(_rootSignature);
     InCmdList->SetPipelineState(_pipelineState);
     InCmdList->SetComputeRootDescriptorTable(0, currentHeap.GetTableGPUStart());
+    BindSharpenConstants<14>(InCmdList, constants);
 
     auto inDesc = InResource->GetDesc();
     UINT dispatchWidth = static_cast<UINT>((inDesc.Width + InNumThreadsX - 1) / InNumThreadsX);
@@ -88,17 +103,12 @@ bool RCAS_Dx12::DispatchDepthAdaptive(ID3D12PipelineState* pipelineState, ID3D12
 
     FillMotionConstants(constants, InConstants);
 
-    if (!CreateConstantsBuffer(_device, currentHeap, constants, currentHeap.GetCbvCPU(0)))
-    {
-        LOG_ERROR("[{0}] Failed to create a constants buffer", _name);
-        return false;
-    }
-
     ID3D12DescriptorHeap* heaps[] = { currentHeap.GetHeapCSU() };
     InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
     InCmdList->SetComputeRootSignature(_rootSignature);
     InCmdList->SetPipelineState(pipelineState);
     InCmdList->SetComputeRootDescriptorTable(0, currentHeap.GetTableGPUStart());
+    BindSharpenConstants<24>(InCmdList, constants);
 
     UINT dispatchWidth = static_cast<UINT>((constants.OutputWidth + InNumThreadsX - 1) / InNumThreadsX);
     UINT dispatchHeight = (constants.OutputHeight + InNumThreadsY - 1) / InNumThreadsY;
@@ -228,17 +238,12 @@ bool RCAS_Dx12::DispatchNeural(SharpenShader InShader, OptiVariant InVariant, ID
 
     FillMotionConstants(constants, InConstants, InShader);
 
-    if (!CreateConstantsBuffer(_device, currentHeap, constants, currentHeap.GetCbvCPU(0)))
-    {
-        LOG_ERROR("[{0}] Failed to create a constants buffer", _name);
-        return false;
-    }
-
     ID3D12DescriptorHeap* heaps[] = { currentHeap.GetHeapCSU() };
     InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
     InCmdList->SetComputeRootSignature(_rootSignature);
     InCmdList->SetPipelineState(pipelineState);
     InCmdList->SetComputeRootDescriptorTable(0, currentHeap.GetTableGPUStart());
+    BindSharpenConstants<18>(InCmdList, constants);
 
     UINT dispatchWidth = static_cast<UINT>((constants.OutputWidth + InNumThreadsX - 1) / InNumThreadsX);
     UINT dispatchHeight = (constants.OutputHeight + InNumThreadsY - 1) / InNumThreadsY;
@@ -341,7 +346,11 @@ RCAS_Dx12::RCAS_Dx12(std::string InName, ID3D12Device* InDevice) : Shader_Dx12(I
 
     LOG_DEBUG("{0} start!", _name);
 
-    if (!SetupRootSignature(InDevice, 3, 1, 1))
+    static_assert(offsetof(InternalConstants, OutputHeight) == 13 * sizeof(UINT));
+    static_assert(offsetof(InternalConstantsDA, DepthHeight) == 23 * sizeof(UINT));
+    static_assert(offsetof(InternalConstantsBaba, IsHdr) == 17 * sizeof(UINT));
+
+    if (!SetupRootSignature(InDevice, 3, 1, 0, 0, 0, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE, SharpenRootWords))
     {
         LOG_ERROR("Failed to setup root signature");
         return;
