@@ -791,6 +791,7 @@ bool Config::Reload(std::filesystem::path iniPath)
             GTXLabXeFGUpscalerTransitionGuard.set_from_config(readBool("fakenvapi", "GTXLabXeFGUpscalerTransitionGuard"));
             GTXLabXeFGFrameSlotGuard.set_from_config(readBool("fakenvapi", "GTXLabXeFGFrameSlotGuard"));
             GTXLabXeFGPerformanceRecovery.set_from_config(readBool("fakenvapi", "GTXLabXeFGPerformanceRecovery"));
+            GTXLabXeFGRightSizeCapacity.set_from_config(readBool("fakenvapi", "GTXLabXeFGRightSizeCapacity"));
             GTXLabResourceIntelligenceTracker.set_from_config(readBool("fakenvapi", "GTXLabResourceIntelligenceTracker"));
             GTXLabRITDetailedHeaps.set_from_config(readBool("fakenvapi", "GTXLabRITDetailedHeaps"));
             GTXLabXeLLCappedInvalidRetryGuard.set_from_config(readBool("fakenvapi", "GTXLabXeLLCappedInvalidRetryGuard"));
@@ -2093,6 +2094,8 @@ bool Config::SaveIni()
                      GetBoolValue(Instance()->GTXLabXeFGFrameSlotGuard.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "GTXLabXeFGPerformanceRecovery",
                      GetBoolValue(Instance()->GTXLabXeFGPerformanceRecovery.value_for_config()).c_str());
+        ini.SetValue("fakenvapi", "GTXLabXeFGRightSizeCapacity",
+                     GetBoolValue(Instance()->GTXLabXeFGRightSizeCapacity.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "GTXLabResourceIntelligenceTracker",
                      GetBoolValue(Instance()->GTXLabResourceIntelligenceTracker.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "GTXLabRITDetailedHeaps",

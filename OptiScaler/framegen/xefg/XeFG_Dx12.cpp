@@ -112,8 +112,11 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
         _timingSamples = _timingFallbacks = _invalidGameTimes = _invalidOptiTimes = 0;
         _gameTimeSum = _optiTimeSum = _gameTimeMax = _optiTimeMax = 0.0;
         LOG_INFO("XeFG context created");
-        result = XeFGProxy::SetLoggingCallback()(_swapChainContext, XEFG_SWAPCHAIN_LOGGING_LEVEL_DEBUG, xefgLogCallback,
-                                                 nullptr);
+        // Do not request SDK debug messages that the active logger would discard.
+        // Keep warnings, errors and information, and honor debug/trace logging at startup.
+        const auto sdkLogLevel = spdlog::default_logger()->should_log(spdlog::level::debug) ?
+                                     XEFG_SWAPCHAIN_LOGGING_LEVEL_DEBUG : XEFG_SWAPCHAIN_LOGGING_LEVEL_INFO;
+        result = XeFGProxy::SetLoggingCallback()(_swapChainContext, sdkLogLevel, xefgLogCallback, nullptr);
 
         if (result != XEFG_SWAPCHAIN_RESULT_SUCCESS)
         {
@@ -360,6 +363,24 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
         intTarget =
             Config::Instance()->FGInterpolationCount(Config::Instance()->FGXeFGInterpolationCount.value_or_default());
 
+    // Fixed-count manual FG does not need additional swapchain capacity.
+    // Keep the configured active count; only reduce the unused reservation.
+    // Do not change legacy SDK behavior, game-controlled FG or dynamic MFG.
+    if (XeFGProxy::SetNumInterpolatedFrames() != nullptr &&
+        Config::Instance()->GTXLabXeFGRightSizeCapacity.value_or_default() &&
+        !Config::Instance()->FGFollowsGame() &&
+        !Config::Instance()->FGXeFGDynamicMFG.value_or_default() &&
+        !Config::Instance()->ForceXeLL.value_or_default())
+    {
+        const auto activeCount = Config::Instance()->FGXeFGInterpolationCount.value_or_default();
+        if (activeCount >= 1 && activeCount < intTarget && intTarget <= _maxInterpolationCount)
+        {
+            LOG_INFO("GTXLab XeFG capacity right-size: reserved={} active={} restart_to_expand=true",
+                     intTarget, activeCount);
+            intTarget = activeCount;
+        }
+    }
+
     if (intTarget < 1 || intTarget > _maxInterpolationCount)
     {
         LOG_WARN("Invalid XeFG interpolation count: {}, max count: {}", intTarget, _maxInterpolationCount);
@@ -502,6 +523,24 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
     if (XeFGProxy::SetNumInterpolatedFrames() == nullptr)
         intTarget =
             Config::Instance()->FGInterpolationCount(Config::Instance()->FGXeFGInterpolationCount.value_or_default());
+
+    // Fixed-count manual FG does not need additional swapchain capacity.
+    // Keep the configured active count; only reduce the unused reservation.
+    // Do not change legacy SDK behavior, game-controlled FG or dynamic MFG.
+    if (XeFGProxy::SetNumInterpolatedFrames() != nullptr &&
+        Config::Instance()->GTXLabXeFGRightSizeCapacity.value_or_default() &&
+        !Config::Instance()->FGFollowsGame() &&
+        !Config::Instance()->FGXeFGDynamicMFG.value_or_default() &&
+        !Config::Instance()->ForceXeLL.value_or_default())
+    {
+        const auto activeCount = Config::Instance()->FGXeFGInterpolationCount.value_or_default();
+        if (activeCount >= 1 && activeCount < intTarget && intTarget <= _maxInterpolationCount)
+        {
+            LOG_INFO("GTXLab XeFG capacity right-size: reserved={} active={} restart_to_expand=true",
+                     intTarget, activeCount);
+            intTarget = activeCount;
+        }
+    }
 
     if (intTarget < 1 || intTarget > _maxInterpolationCount)
     {
