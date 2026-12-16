@@ -8,9 +8,9 @@ int IFGFeature::GetIndex() { return (_frameCount % BUFFER_COUNT); }
 
 int IFGFeature::GetIndexWillBeDispatched() { return (NextDispatchFrame() % BUFFER_COUNT); }
 
-UINT64 IFGFeature::StartNewFrame()
+UINT64 IFGFeature::StartNewFrame(UINT64 minimumFrame)
 {
-    _frameCount++;
+    _frameCount = std::max(_frameCount + 1, minimumFrame);
 
     if (_lastDispatchedFrame == 0 || (_frameCount - _lastDispatchedFrame) > 2)
     {

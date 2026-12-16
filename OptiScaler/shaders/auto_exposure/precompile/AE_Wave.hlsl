@@ -33,13 +33,15 @@ float LogLuma(uint2 pos)
     float4 color = Color.Load(int3(pos, 0));
     if (PassIndex == 2)
     {
-        // Same finite-value sanitization as ColorClamp. The previous separate
-        // exposure pass read RGBA16F, so explicitly reproduce that conversion.
+        // The fused path is restricted to R11G11B10_FLOAT. Every finite
+        // RGB encoding is exactly representable in FP16 (same exponent
+        // width, fewer mantissa bits), including subnormals. Sanitized
+        // infinity and NaN also map exactly, so no FP16 round trip is needed.
         [unroll]
         for (uint i = 0; i < 4; ++i)
             color[i] = isnan(color[i]) ? 0.0f : clamp(color[i], -65504.0f, 65504.0f);
         ClampedColor[pos] = color;
-        color.rgb = f16tof32(f32tof16(color.rgb));
+
     }
     // Exposure is applied after FSR removes pre-exposure, so it has to be measured without it too
     const float3 rgb = max(0.0f, color.rgb) / PreExposure;
