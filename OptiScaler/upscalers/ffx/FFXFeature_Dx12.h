@@ -36,7 +36,8 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
 
     // Clamped copy of the color for FSR 4 models that can't handle non finite input, the color itself otherwise
     ID3D12Resource* ClampColorInput(ID3D12GraphicsCommandList* InCommandList, ID3D12Resource* InColor,
-                                     uint32_t renderWidth, uint32_t renderHeight);
+                                     uint32_t renderWidth, uint32_t renderHeight,
+                                     ID3D12Resource** fusedSource = nullptr);
 
   protected:
     bool InitFFX(const NVSDK_NGX_Parameter* InParameters);

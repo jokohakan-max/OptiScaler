@@ -19,7 +19,7 @@ bool AE_Dx12::CreateRootSignature(ID3D12Device* InDevice)
 {
     CD3DX12_DESCRIPTOR_RANGE1 ranges[2];
     ranges[0].Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0);
-    ranges[1].Init(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0);
+    ranges[1].Init(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 3, 0);
 
     // Root constants, so every dispatch has its own values without a constant buffer per frame
     CD3DX12_ROOT_PARAMETER1 rootParameters[2];
@@ -82,10 +82,13 @@ bool AE_Dx12::EnsureDataBuffer(uint32_t InElements)
 
 bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InColor, uint32_t InRenderWidth,
                        uint32_t InRenderHeight, float InPreExposure, float InDeltaTimeSeconds, bool InReset,
-                       bool MeasureGpuTime)
+                       bool MeasureGpuTime, ID3D12Resource* FusedClampOutput)
 {
     if (!_init || _device == nullptr || InCmdList == nullptr || InColor == nullptr || InRenderWidth == 0 ||
         InRenderHeight == 0)
+        return false;
+
+    if (FusedClampOutput != nullptr && !CanFuseClamp())
         return false;
 
     LOG_DEBUG("[{0}] Start!", _name);
@@ -113,6 +116,15 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
     _device->CreateUnorderedAccessView(_data, nullptr, &dataUav, currentHeap.GetUavCPU(0));
 
     CreateUnorderedAccessView(_device, _exposure, currentHeap.GetUavCPU(1), 0);
+    if (FusedClampOutput != nullptr)
+        CreateUnorderedAccessView(_device, FusedClampOutput, currentHeap.GetUavCPU(2), 0);
+    else
+    {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC nullUav {};
+        nullUav.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        nullUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        _device->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, currentHeap.GetUavCPU(2));
+    }
 
     SetBufferState(InCmdList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, _exposure, &_exposureState);
 
@@ -138,7 +150,7 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
     constants.Reset = (InReset || !_historyValid) ? 1 : 0;
 
     // Per tile log luma sums
-    constants.PassIndex = 0;
+    constants.PassIndex = FusedClampOutput != nullptr ? 2 : 0;
     InCmdList->SetComputeRoot32BitConstants(0, sizeof(constants) / sizeof(uint32_t), &constants, 0);
     InCmdList->Dispatch(groupCountX, groupCountY, 1);
 
@@ -195,6 +207,7 @@ AE_Dx12::AE_Dx12(std::string InName, ID3D12Device* InDevice) : Shader_Dx12(InNam
         return;
     }
 
+    _wavePipeline = wavePipeline;
     LOG_INFO("GTXLab AE reduction: {}", wavePipeline ? "wave" : "original");
 
     auto heapProps = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
@@ -216,7 +229,7 @@ AE_Dx12::AE_Dx12(std::string InName, ID3D12Device* InDevice) : Shader_Dx12(InNam
 
     for (int i = 0; i < AE_NUM_OF_HEAPS; i++)
     {
-        if (!_frameHeaps[i].Initialize(InDevice, 1, 2, 0))
+        if (!_frameHeaps[i].Initialize(InDevice, 1, 3, 0))
         {
             LOG_ERROR("[{0}] Failed to init heap", _name);
             return;

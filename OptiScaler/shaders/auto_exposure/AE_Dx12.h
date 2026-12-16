@@ -32,6 +32,7 @@ class AE_Dx12 : public Shader_Dx12
     D3D12_RESOURCE_STATES _exposureState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
     bool _historyValid = false;
+    bool _wavePipeline = false;
 
     bool CreateRootSignature(ID3D12Device* InDevice);
     bool EnsureDataBuffer(uint32_t InElements);
@@ -40,7 +41,9 @@ class AE_Dx12 : public Shader_Dx12
     // Leaves Exposure() in NON_PIXEL_SHADER_RESOURCE
     bool Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InColor, uint32_t InRenderWidth,
                   uint32_t InRenderHeight, float InPreExposure, float InDeltaTimeSeconds, bool InReset,
-                  bool MeasureGpuTime = true);
+                  bool MeasureGpuTime = true, ID3D12Resource* FusedClampOutput = nullptr);
+
+    bool CanFuseClamp() const { return _init && _wavePipeline; }
 
     ID3D12Resource* Exposure() { return _exposure; }
     ID3D12Resource* DataBuffer() { return _data; }

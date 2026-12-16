@@ -316,6 +316,7 @@ bool Config::Reload(std::filesystem::path iniPath)
             FsrDebugView.set_from_config(readBool("FSR", "DebugView"));
             GTXLabCompactColorClamp.set_from_config(readBool("FSR", "GTXLabCompactColorClamp"));
             GTXLabWaveAutoExposure.set_from_config(readBool("FSR", "GTXLabWaveAutoExposure"));
+            GTXLabFusedColorExposure.set_from_config(readBool("FSR", "GTXLabFusedColorExposure"));
             FfxUpscalerIndex.set_from_config(readInt("FSR", "UpscalerIndex"));
 
             // Custom upscalers have a section named after their folder
@@ -1675,6 +1676,8 @@ bool Config::SaveIni()
                      GetBoolValue(Instance()->GTXLabCompactColorClamp.value_for_config()).c_str());
         ini.SetValue("FSR", "GTXLabWaveAutoExposure",
                      GetBoolValue(Instance()->GTXLabWaveAutoExposure.value_for_config()).c_str());
+        ini.SetValue("FSR", "GTXLabFusedColorExposure",
+                     GetBoolValue(Instance()->GTXLabFusedColorExposure.value_for_config()).c_str());
         ini.SetValue("FSR", "UpscalerIndex", GetIntValue(Instance()->FfxUpscalerIndex.value_for_config()).c_str());
 
         {

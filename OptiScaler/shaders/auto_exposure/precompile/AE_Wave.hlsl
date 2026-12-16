@@ -17,6 +17,7 @@ Texture2D<float4> Color : register(t0);
 // [0] smoothed log luma carried between frames, [1..] per group log luma sums
 RWStructuredBuffer<float> Data : register(u0);
 RWTexture2D<float> Exposure : register(u1);
+RWTexture2D<float4> ClampedColor : register(u2);
 
 #define THREADS 256
 #define TILE 32
@@ -29,8 +30,19 @@ groupshared uint WaveCount;
 
 float LogLuma(uint2 pos)
 {
+    float4 color = Color.Load(int3(pos, 0));
+    if (PassIndex == 2)
+    {
+        // Same finite-value sanitization as ColorClamp. The previous separate
+        // exposure pass read RGBA16F, so explicitly reproduce that conversion.
+        [unroll]
+        for (uint i = 0; i < 4; ++i)
+            color[i] = isnan(color[i]) ? 0.0f : clamp(color[i], -65504.0f, 65504.0f);
+        ClampedColor[pos] = color;
+        color.rgb = f16tof32(f32tof16(color.rgb));
+    }
     // Exposure is applied after FSR removes pre-exposure, so it has to be measured without it too
-    const float3 rgb = max(0.0f, Color.Load(int3(pos, 0)).rgb) / PreExposure;
+    const float3 rgb = max(0.0f, color.rgb) / PreExposure;
     const float luma = min(dot(rgb, float3(0.2126f, 0.7152f, 0.0722f)), Fp16Max);
     return log(max(Epsilon, luma));
 }
@@ -80,7 +92,7 @@ float ComputeAutoExposureFromLavg(float Lavg)
 [numthreads(16, 16, 1)]
 void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint tid : SV_GroupIndex)
 {
-    if (PassIndex == 0)
+    if (PassIndex == 0 || PassIndex == 2)
     {
         float sum = 0.0f;
 

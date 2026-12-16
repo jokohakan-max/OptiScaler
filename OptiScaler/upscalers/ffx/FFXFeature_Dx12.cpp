@@ -118,6 +118,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     params.commandList = InCommandList;
 
     ID3D12Resource* paramColor = nullptr;
+    ID3D12Resource* fusedClampSource = nullptr;
     if (InParameters->Get(NVSDK_NGX_Parameter_Color, &paramColor) != NVSDK_NGX_Result_Success)
         InParameters->Get(NVSDK_NGX_Parameter_Color, (void**) &paramColor);
 
@@ -146,7 +147,8 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         }
 
         paramColor = SubrectInput(InCommandList, paramColor, SubrectSlot::Color);
-        paramColor = ClampColorInput(InCommandList, paramColor, params.renderSize.width, params.renderSize.height);
+        paramColor = ClampColorInput(InCommandList, paramColor, params.renderSize.width, params.renderSize.height,
+                                    &fusedClampSource);
         if (_clampLayoutInitialized && _compactClampPrevious != _compactClampUsed)
             params.reset = true;
         _compactClampPrevious = _compactClampUsed;
@@ -547,15 +549,33 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     if (_customAutoExposure)
     {
         // The enclosing upscaler timer already measures exposure; skip nested query/resolve.
-        if (_autoExposure->Dispatch(InCommandList, paramColor, params.renderSize.width, params.renderSize.height,
-                                    params.preExposure, params.frameTimeDelta / 1000.0f, params.reset, false))
+        bool exposureReady = false;
+        if (fusedClampSource != nullptr)
         {
+            exposureReady = _autoExposure->Dispatch(InCommandList, fusedClampSource, params.renderSize.width,
+                                                     params.renderSize.height, params.preExposure,
+                                                     params.frameTimeDelta / 1000.0f, params.reset, false, paramColor);
+            if (!exposureReady)
+            {
+                // Dispatch can fail before recording work (e.g. data allocation).
+                // Never let FSR read an unwritten clamp destination.
+                LOG_WARN("GTXLab: fused color/exposure failed, reverting to separate passes");
+                Config::Instance()->GTXLabFusedColorExposure.set_volatile_value(false);
+                if (!_colorClamp->Dispatch(InCommandList, fusedClampSource, false))
+                    return false;
+            }
+            else if (!_firstDispatchLogged)
+                LOG_INFO("GTXLab: fused R11G11B10 color clamp and exposure active");
+            _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+        if (!exposureReady)
+            exposureReady = _autoExposure->Dispatch(InCommandList, paramColor, params.renderSize.width,
+                                                     params.renderSize.height, params.preExposure,
+                                                     params.frameTimeDelta / 1000.0f, params.reset, false);
+        if (exposureReady)
             params.exposure = ffxApiGetResourceDX12(_autoExposure->Exposure(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
-        }
         else
-        {
             LOG_ERROR("Auto exposure dispatch failed");
-        }
     }
 
     LOG_DEBUG("Dispatch!!");
@@ -648,7 +668,8 @@ UINT64 FFXFeatureDx12::BackendScratchAllocationBytes(bool memoryPressure, ULONGL
 }
 
 ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCommandList, ID3D12Resource* InColor,
-                                                uint32_t renderWidth, uint32_t renderHeight)
+                                                uint32_t renderWidth, uint32_t renderHeight,
+                                                ID3D12Resource** fusedSource)
 {
     _compactClampUsed = false;
     const auto sourceDesc = InColor->GetDesc();
@@ -712,6 +733,24 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
     }
 
     _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+    // Only full-sized linear R11G11B10 textures qualify. The fused pass writes
+    // every destination pixel and preserves the RGBA16F sanitization and exposure math.
+    if (fusedSource != nullptr && cfg.GTXLabFusedColorExposure.value_or_default() &&
+        _customAutoExposure && _autoExposure && _autoExposure->CanFuseClamp() &&
+        !_compactClampUsed && !DynamicResolution() && !GetSubrect(SubrectSlot::Color).HasOffset() &&
+        !cfg.OutputScalingEnabled.value_or_default() && !cfg.FsrDebugView.value_or_default() &&
+        !cfg.FsrNonLinearColorSpace.value_or_default() && !cfg.FsrNonLinearSRGB.value_or_default() &&
+        !cfg.FsrNonLinearPQ.value_or_default() &&
+        sourceDesc.Format == DXGI_FORMAT_R11G11B10_FLOAT &&
+        sourceDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+        sourceDesc.DepthOrArraySize == 1 && sourceDesc.MipLevels == 1 && sourceDesc.SampleDesc.Count == 1 &&
+        sourceDesc.Width == renderWidth && sourceDesc.Height == renderHeight &&
+        destDesc.Width == renderWidth && destDesc.Height == renderHeight)
+    {
+        *fusedSource = InColor;
+        return _colorClamp->Buffer();
+    }
 
     // GTXLab: EvaluateInternal is already covered by UpscalerTime. Avoid
     // a nested timestamp pair and resolve that has no separate reader here.
