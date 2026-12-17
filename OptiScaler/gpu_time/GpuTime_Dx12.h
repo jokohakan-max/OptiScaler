@@ -5,10 +5,13 @@
 class GpuTime_Dx12
 {
     static constexpr int QUERY_BUFFER_COUNT = 3;
+    // A third timestamp lets adjacent stages share the middle boundary.
+    static constexpr int QUERIES_PER_SLOT = 3;
 
     ID3D12QueryHeap* _queryHeap = nullptr;
     ID3D12Resource* _readbackBuffer = nullptr;
-    std::array<bool, QUERY_BUFFER_COUNT> _trigger {};
+    std::array<unsigned, QUERY_BUFFER_COUNT> _pending {};
+    bool _split = false;
 
     int _currentFrameIndex = 0;
     bool _init = false;
@@ -18,9 +21,10 @@ class GpuTime_Dx12
     ~GpuTime_Dx12();
 
     void Start(ID3D12GraphicsCommandList* cmdList);
+    void Split(ID3D12GraphicsCommandList* cmdList);
     void End(ID3D12GraphicsCommandList* cmdList);
 
-    std::optional<double> ReadGpuTime(ID3D12CommandQueue* commandQueue);
+    std::optional<double> ReadGpuTime(ID3D12CommandQueue* commandQueue, std::optional<double>* second = nullptr);
 };
 
 class ScopedGpuTime_Dx12

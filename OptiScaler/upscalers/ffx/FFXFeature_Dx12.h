@@ -17,6 +17,9 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
     ULONGLONG _lastColorClampUseMs = 0;
     bool _compactClampUsed = false;
     bool _compactClampPrevious = false;
+    bool _packedClampUsed = false;
+    bool _packedClampPrevious = false;
+    std::optional<bool> _packedClampSupported;
     bool _clampLayoutInitialized = false;
     uint64_t _lastClampSourceWidth = 0;
     uint32_t _lastClampSourceHeight = 0, _lastClampWidth = 0, _lastClampHeight = 0;

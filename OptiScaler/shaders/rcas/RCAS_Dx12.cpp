@@ -289,7 +289,7 @@ void RCAS_Dx12::SetBufferState(ID3D12GraphicsCommandList* InCommandList, D3D12_R
 
 bool RCAS_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource,
                          ID3D12Resource* InMotionVectors, RcasConstants InConstants, ID3D12Resource* OutResource,
-                         ID3D12Resource* InDepth)
+                         ID3D12Resource* InDepth, bool MeasureGpuTime)
 {
     if (!_init || _device == nullptr || InCmdList == nullptr || InResource == nullptr || OutResource == nullptr ||
         InMotionVectors == nullptr)
@@ -297,7 +297,7 @@ bool RCAS_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* I
 
     LOG_DEBUG("[{0}] Start!", _name);
 
-    ScopedGpuTime_Dx12 scopedGpuTime(GpuTime.get(), InCmdList);
+    ScopedGpuTime_Dx12 scopedGpuTime(MeasureGpuTime ? GpuTime.get() : nullptr, InCmdList);
 
     _counter++;
     _counter = _counter % RCAS_NUM_OF_HEAPS;

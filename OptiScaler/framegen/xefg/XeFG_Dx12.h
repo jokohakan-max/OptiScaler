@@ -60,6 +60,13 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     UINT64 _recoveryBaselineOverBytes = 0;
     unsigned _recoveryBaselineSamples = 0, _recoveryHealthyWindows = 0;
     bool _recoveryResumeReported = false;
+    UINT64 _recoveryUsageBytes = 0, _recoveryAnchorBytes = 0;
+    ULONGLONG _recoveryResumeMs = 0;
+    double _recoveryAfterSum = 0.0;
+    unsigned _recoveryAfterSamples = 0, _recoveryAfterWindows = 0;
+    int _recoveryInterpolationCount = -1;
+    bool _recoveryInterrupted = false;
+    void ClearRecoveryHistory(const char* reason);
     void ArmRecoveryEpisode(ULONGLONG now, const char* reason);
     void ObserveRecoveryTransition();
     void ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, bool foreground);

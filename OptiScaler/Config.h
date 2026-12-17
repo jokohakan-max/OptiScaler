@@ -562,6 +562,7 @@ class Config
     CustomOptional<bool> GTXLabCompactColorClamp { true };
     CustomOptional<bool> GTXLabWaveAutoExposure { true };
     CustomOptional<bool> GTXLabFusedColorExposure { true };
+    CustomOptional<bool> GTXLabPackedColorClamp { true };
     CustomOptional<int> FfxUpscalerIndex { 0 };
     // Custom upscaler name (misc/CustomProviders.h) of each API, stored in the API's upscaler setting in place of
     // the upscaler it runs as, empty for the regular upscalers

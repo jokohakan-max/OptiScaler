@@ -31,17 +31,19 @@ groupshared uint WaveCount;
 float BoundedLuma(uint2 pos)
 {
     float4 color = Color.Load(int3(pos, 0));
-    if (PassIndex == 2)
+    if (PassIndex >= 2)
     {
-        // The fused path is restricted to R11G11B10_FLOAT. Every finite
-        // RGB encoding is exactly representable in FP16 (same exponent
-        // width, fewer mantissa bits), including subnormals. Sanitized
-        // infinity and NaN also map exactly, so no FP16 round trip is needed.
+        // R11G11B10 is unsigned with implicit alpha 1. Its finite encodings
+        // fit exactly in both storage formats. Test NaN using the bit pattern
+        // so the test also survives a fast-math shader build.
         [unroll]
-        for (uint i = 0; i < 4; ++i)
-            color[i] = isnan(color[i]) ? 0.0f : clamp(color[i], -65504.0f, 65504.0f);
-        ClampedColor[pos] = color;
+        for (uint i = 0; i < 3; ++i)
+            color[i] = asuint(color[i]) > 0x7F800000u ? 0.0f : min(color[i], Fp16Max);
 
+        // Map +Inf to the largest finite value in each destination channel.
+        // Keep the original FP16-sanitized value for the exposure calculation.
+        const float3 rgbMax = float3(65024.0f, 65024.0f, 64512.0f);
+        ClampedColor[pos] = float4(PassIndex == 3 ? min(color.rgb, rgbMax) : color.rgb, 1.0f);
     }
     // Exposure is applied after FSR removes pre-exposure, so it has to be measured without it too
     const float3 rgb = max(0.0f, color.rgb) / PreExposure;
@@ -56,7 +58,7 @@ float TileLogSum(uint2 pos)
     // safely in the normal FP32 range. Keep all four colour writes and
     // use log(a*b*c*d) to compute the log sum with one transcendental.
     [branch]
-    if (PassIndex == 2 && all(pos + uint2(16, 16) < RenderSize))
+    if (PassIndex >= 2 && all(pos + uint2(16, 16) < RenderSize))
     {
         const float a = BoundedLuma(pos);
         const float b = BoundedLuma(pos + uint2(16, 0));
@@ -126,7 +128,7 @@ float ComputeAutoExposureFromLavg(float Lavg)
 [numthreads(16, 16, 1)]
 void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint tid : SV_GroupIndex)
 {
-    if (PassIndex == 0 || PassIndex == 2)
+    if (PassIndex == 0 || PassIndex >= 2)
     {
         const float sum = TileLogSum(gid.xy * TILE + gtid.xy);
         const float total = GroupSum(sum, tid);

@@ -165,7 +165,9 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
     constants.Reset = (InReset || !_historyValid) ? 1 : 0;
 
     // Per tile log luma sums
-    constants.PassIndex = FusedClampOutput != nullptr ? 2 : 0;
+    // 0 = ordinary, 1 = reduce, 2 = fused FP16, 3 = fused packed RGB.
+    if (FusedClampOutput != nullptr)
+        constants.PassIndex = FusedClampOutput->GetDesc().Format == DXGI_FORMAT_R11G11B10_FLOAT ? 3 : 2;
     InCmdList->SetComputeRoot32BitConstants(0, sizeof(constants) / sizeof(uint32_t), &constants, 0);
     InCmdList->Dispatch(groupCountX, groupCountY, 1);
 

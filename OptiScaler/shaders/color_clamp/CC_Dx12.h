@@ -6,7 +6,7 @@
 
 #define CC_NUM_OF_HEAPS 3
 
-// Copies color into an RGBA16F buffer with Inf clamped to the fp16 range and NaN zeroed.
+// Sanitize non-finite color for FSR 4. The standalone clamp always uses RGBA16F.
 //
 // The INT8 FSR 4 models (INT8, INT8 Lite) blow up when the color has a +Inf pixel and the camera moves: the bad
 // values get reprojected with the history and spread over the frame as white, blocky garbage until a reset.
@@ -23,9 +23,9 @@ class ColorClamp_Dx12 : public Shader_Dx12
     UINT InNumThreadsY = 16;
 
   public:
-    // Same size as InSource by default, or an explicit origin-aligned extent. Always RGBA16F.
+    // Only the fused exposure shader can target the packed R11G11B10 format.
     bool CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InSource, D3D12_RESOURCE_STATES InState,
-                              uint32_t width = 0, uint32_t height = 0);
+                              uint32_t width = 0, uint32_t height = 0, bool packed = false);
     void SetBufferState(ID3D12GraphicsCommandList* InCommandList, D3D12_RESOURCE_STATES InState);
 
     // InResource has to be readable by compute shaders, the buffer has to be in UNORDERED_ACCESS

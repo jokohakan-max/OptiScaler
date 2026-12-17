@@ -14,9 +14,9 @@ GpuTime_Dx12::GpuTime_Dx12(ID3D12Device* device)
         return;
     }
 
-    // Create query heap for Start and End timestamps per buffer
+    // Reserve start, optional shared boundary, and end for each in-flight slot
     D3D12_QUERY_HEAP_DESC queryHeapDesc = {};
-    queryHeapDesc.Count = QUERY_BUFFER_COUNT * 2;
+    queryHeapDesc.Count = QUERY_BUFFER_COUNT * QUERIES_PER_SLOT;
     queryHeapDesc.NodeMask = 0;
     queryHeapDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
 
@@ -29,7 +29,7 @@ GpuTime_Dx12::GpuTime_Dx12(ID3D12Device* device)
     }
 
     // Create a readback buffer large enough for all frames
-    D3D12_RESOURCE_DESC bufferDesc = CD3DX12_RESOURCE_DESC::Buffer(QUERY_BUFFER_COUNT * 2 * sizeof(UINT64));
+    const auto bufferDesc = CD3DX12_RESOURCE_DESC::Buffer(QUERY_BUFFER_COUNT * QUERIES_PER_SLOT * sizeof(UINT64));
     D3D12_HEAP_PROPERTIES heapProps = {};
     heapProps.Type = D3D12_HEAP_TYPE_READBACK;
 
@@ -57,7 +57,17 @@ void GpuTime_Dx12::Start(ID3D12GraphicsCommandList* cmdList)
     {
         _currentFrameIndex = (_currentFrameIndex + 1) % QUERY_BUFFER_COUNT;
 
-        cmdList->EndQuery(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, _currentFrameIndex * 2);
+        _split = false;
+        cmdList->EndQuery(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, _currentFrameIndex * QUERIES_PER_SLOT);
+    }
+}
+
+void GpuTime_Dx12::Split(ID3D12GraphicsCommandList* cmdList)
+{
+    if (_init && _queryHeap != nullptr)
+    {
+        cmdList->EndQuery(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, _currentFrameIndex * QUERIES_PER_SLOT + 1);
+        _split = true;
     }
 }
 
@@ -65,62 +75,50 @@ void GpuTime_Dx12::End(ID3D12GraphicsCommandList* cmdList)
 {
     if (_init && _queryHeap != nullptr)
     {
-        cmdList->EndQuery(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, _currentFrameIndex * 2 + 1);
-
-        cmdList->ResolveQueryData(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, _currentFrameIndex * 2, 2, _readbackBuffer,
-                                  _currentFrameIndex * 2 * sizeof(UINT64));
-
-        _trigger[_currentFrameIndex] = true;
+        const UINT first = _currentFrameIndex * QUERIES_PER_SLOT;
+        const UINT count = _split ? 3u : 2u;
+        cmdList->EndQuery(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, first + count - 1);
+        cmdList->ResolveQueryData(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, first, count, _readbackBuffer,
+                                  first * sizeof(UINT64));
+        _pending[_currentFrameIndex] = count;
     }
 }
 
-std::optional<double> GpuTime_Dx12::ReadGpuTime(ID3D12CommandQueue* commandQueue)
+std::optional<double> GpuTime_Dx12::ReadGpuTime(ID3D12CommandQueue* commandQueue, std::optional<double>* second)
 {
-    std::optional<double> elapsedTimeMs = std::nullopt;
+    if (second)
+        second->reset();
+    if (!_init || !_queryHeap || !_readbackBuffer || !commandQueue)
+        return std::nullopt;
 
-    if (!_init || _queryHeap == nullptr || _readbackBuffer == nullptr)
-        return elapsedTimeMs;
+    // The two- and three-timestamp layouts can alternate. Use the resolved
+    // slot's own count, never the layout selected for the current frame.
+    const auto slot = (_currentFrameIndex + 1) % QUERY_BUFFER_COUNT;
+    const auto count = _pending[slot];
+    if (!count)
+        return std::nullopt;
+    _pending[slot] = 0;
 
-    // Try to read the previous frame's timestamps
-    uint32_t previousFrameIndex = (_currentFrameIndex + 1) % QUERY_BUFFER_COUNT;
+    UINT64 frequency = 0;
+    if (FAILED(commandQueue->GetTimestampFrequency(&frequency)) || frequency == 0)
+        return std::nullopt;
 
-    if (!_trigger[previousFrameIndex])
-        return elapsedTimeMs;
+    const auto first = slot * QUERIES_PER_SLOT;
+    D3D12_RANGE readRange = { first * sizeof(UINT64), (first + count) * sizeof(UINT64) };
+    UINT64* data = nullptr;
+    if (FAILED(_readbackBuffer->Map(0, &readRange, reinterpret_cast<void**>(&data))))
+        return std::nullopt;
 
-    UINT64* timestampData {};
-
-    // Tell it which timestamps we will be reading
-    D3D12_RANGE readRange = { previousFrameIndex * 2 * sizeof(UINT64), (previousFrameIndex * 2 + 2) * sizeof(UINT64) };
-    _readbackBuffer->Map(0, &readRange, reinterpret_cast<void**>(&timestampData));
-
-    // CPU doesn't write anything
+    const UINT64 start = data ? data[first] : 0;
+    const UINT64 boundary = data ? data[first + 1] : 0;
+    const UINT64 finish = data && count == 3 ? data[first + 2] : boundary;
     D3D12_RANGE writeRange = { 0, 0 };
-
-    if (timestampData != nullptr)
-    {
-        // Get the GPU timestamp frequency (ticks per second)
-        UINT64 gpuFrequency;
-        commandQueue->GetTimestampFrequency(&gpuFrequency);
-
-        // Calculate elapsed time in milliseconds
-        UINT64 startTime = timestampData[previousFrameIndex * 2];
-        UINT64 endTime = timestampData[previousFrameIndex * 2 + 1];
-
-        if (endTime < startTime)
-        {
-            _readbackBuffer->Unmap(0, &writeRange);
-            return elapsedTimeMs;
-        }
-
-        elapsedTimeMs = (endTime - startTime) / static_cast<double>(gpuFrequency) * 1000.0;
-    }
-    else
-    {
-        LOG_WARN("timestampData is null!");
-    }
-
     _readbackBuffer->Unmap(0, &writeRange);
-    _trigger[previousFrameIndex] = false;
+    if (!data || boundary < start || finish < boundary)
+        return std::nullopt;
 
-    return elapsedTimeMs;
+    const double msPerTick = 1000.0 / static_cast<double>(frequency);
+    if (second && count == 3)
+        *second = (finish - boundary) * msPerTick;
+    return (boundary - start) * msPerTick;
 }

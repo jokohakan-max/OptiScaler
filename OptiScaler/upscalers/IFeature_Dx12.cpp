@@ -509,6 +509,7 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     // At most five passes: scaling, sharpening, magnifier, subrect placement and padding crop.
     // Keep pass storage on the stack rather than growing a heap vector on every evaluation.
     std::array<ShaderPass, 5> pipelineStorage {};
+    bool pairedTiming = false;
     size_t passCount = 0;
     auto addPass = [&](ShaderPass pass) { pipelineStorage[passCount++] = std::move(pass); };
 
@@ -618,7 +619,7 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
 
                   auto depth = needsDepth ? viewInput(SubrectSlot::Depth, paramDepth) : nullptr;
                   if (!RCAS->Dispatch(InCommandList, input, viewInput(SubrectSlot::MV, paramMotion), rcasConstants,
-                                      output, depth))
+                                      output, depth, !pairedTiming))
                   {
                       Config::Instance()->RcasEnabled.set_volatile_value(false);
                       return false;
@@ -760,7 +761,14 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
 
     auto evalResult = EvaluateInternal(InCommandList, InParameters);
 
-    UpscalerTime->End(InCommandList);
+    // The common FFX -> sharpening path has just one post-pass. Keep its
+    // transition inside stage two and resolve all timestamps after that pass.
+    pairedTiming = evalResult && upscaler == Upscaler::FFX && useRcas && pipeline.size() == 1 &&
+                   pipeline[0].inputBuffer && pipeline[0].outputBuffer;
+    if (pairedTiming)
+        UpscalerTime->Split(InCommandList);
+    else
+        UpscalerTime->End(InCommandList);
 
     InParameters->Set(NVSDK_NGX_Parameter_Output, paramOutput);
 
@@ -784,7 +792,10 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     {
         if (pass.inputBuffer && pass.outputBuffer)
         {
-            if (!pass.Dispatch(pass.inputBuffer, pass.outputBuffer))
+            const auto dispatched = pass.Dispatch(pass.inputBuffer, pass.outputBuffer);
+            if (pairedTiming)
+                UpscalerTime->End(InCommandList);
+            if (!dispatched)
             {
                 RestoreBarriers(InCommandList);
                 return true;
@@ -824,8 +835,9 @@ std::optional<double> IFeature_Dx12::ReadUpscalerTime(void* commandQueueVoid)
 
     ID3D12CommandQueue* commandQueue = (ID3D12CommandQueue*) commandQueueVoid;
 
-    lastUpscalerTime = UpscalerTime->ReadGpuTime(commandQueue);
-    lastRcasTime = RCAS->ReadGpuTime(commandQueue);
+    lastUpscalerTime = UpscalerTime->ReadGpuTime(commandQueue, &lastRcasTime);
+    if (!lastRcasTime)
+        lastRcasTime = RCAS->ReadGpuTime(commandQueue);
     lastOutputScalingTime = OutputScaler ? OutputScaler->ReadGpuTime(commandQueue) : std::nullopt;
     ReportGpuStageTimes();
 

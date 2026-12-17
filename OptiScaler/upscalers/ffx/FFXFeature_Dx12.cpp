@@ -150,9 +150,11 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         paramColor = SubrectInput(InCommandList, paramColor, SubrectSlot::Color);
         paramColor = ClampColorInput(InCommandList, paramColor, params.renderSize.width, params.renderSize.height,
                                     &fusedClampSource);
-        if (_clampLayoutInitialized && _compactClampPrevious != _compactClampUsed)
+        if (_clampLayoutInitialized &&
+            (_compactClampPrevious != _compactClampUsed || _packedClampPrevious != _packedClampUsed))
             params.reset = true;
         _compactClampPrevious = _compactClampUsed;
+        _packedClampPrevious = _packedClampUsed;
         _clampLayoutInitialized = true;
         params.color = ffxApiGetResourceDX12(paramColor, FFX_API_RESOURCE_STATE_COMPUTE_READ);
     }
@@ -562,6 +564,18 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                 // Never let FSR read an unwritten clamp destination.
                 LOG_WARN("GTXLab: fused color/exposure failed, reverting to separate passes");
                 Config::Instance()->GTXLabFusedColorExposure.set_volatile_value(false);
+                if (_packedClampUsed)
+                {
+                    // The standalone shader clamps to FP16 max, which overflows packed RGB.
+                    // No work was recorded by the failed exposure dispatch.
+                    if (!_colorClamp->CreateBufferResource(Device, fusedClampSource,
+                                                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+                        return false;
+                    paramColor = _colorClamp->Buffer();
+                    params.color = ffxApiGetResourceDX12(paramColor, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+                    params.reset = true;
+                    _packedClampPrevious = _packedClampUsed = false;
+                }
                 if (!_colorClamp->Dispatch(InCommandList, fusedClampSource, false))
                     return false;
             }
@@ -600,6 +614,13 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     if (result != FFX_API_RETURN_OK)
     {
         LOG_ERROR("_dispatch error: {0}", FfxApiProxy::ReturnCodeToString(result));
+
+        if (_packedClampUsed)
+        {
+            cfg.GTXLabPackedColorClamp.set_volatile_value(false);
+            State::Instance().changeBackend[Handle()->Id] = true;
+            LOG_WARN("GTXLab: packed clamp rejected, reverting to FP16 on backend recreation");
+        }
 
         if (_compactClampUsed)
         {
@@ -684,7 +705,7 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
                                                 uint32_t renderWidth, uint32_t renderHeight,
                                                 ID3D12Resource** fusedSource)
 {
-    _compactClampUsed = false;
+    _compactClampUsed = _packedClampUsed = false;
     const auto sourceDesc = InColor->GetDesc();
     if (Version().major < 4 || !ColorClamp_Dx12::NeedsClamp(sourceDesc.Format))
         return InColor;
@@ -717,6 +738,31 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
                          renderWidth <= _contextDesc.maxRenderSize.width && renderHeight <= _contextDesc.maxRenderSize.height &&
                          (renderWidth < sourceDesc.Width || renderHeight < sourceDesc.Height);
 
+    // Packing is only safe for the existing full-frame fused path. This excludes
+    // dynamic resolution, subrects, other input formats and the standalone shader.
+    const bool fuse = fusedSource && cfg.GTXLabFusedColorExposure.value_or_default() && _customAutoExposure &&
+                      _autoExposure && _autoExposure->CanFuseClamp() && !DynamicResolution() &&
+                      !GetSubrect(SubrectSlot::Color).HasOffset() && !cfg.OutputScalingEnabled.value_or_default() &&
+                      !cfg.FsrDebugView.value_or_default() && !cfg.FsrNonLinearColorSpace.value_or_default() &&
+                      !cfg.FsrNonLinearSRGB.value_or_default() && !cfg.FsrNonLinearPQ.value_or_default() &&
+                      sourceDesc.Format == DXGI_FORMAT_R11G11B10_FLOAT &&
+                      sourceDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && sourceDesc.DepthOrArraySize == 1 &&
+                      sourceDesc.MipLevels == 1 && sourceDesc.SampleDesc.Count == 1 &&
+                      sourceDesc.Width == renderWidth && sourceDesc.Height == renderHeight;
+    bool packed = fuse && cfg.GTXLabPackedColorClamp.value_or_default();
+    if (packed && !_packedClampSupported.has_value())
+    {
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support {};
+        support.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+        const auto required = D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_SHADER_LOAD |
+                              D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE | D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
+        const auto result = Device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support));
+        _packedClampSupported = SUCCEEDED(result) && (support.Support1 & required) == required &&
+                                (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) != 0;
+        LOG_INFO("GTXLab packed clamp: typed R11G11B10 available={}", *_packedClampSupported);
+    }
+    packed = packed && _packedClampSupported.value_or(false);
+
     bool created = false;
     if (compact)
     {
@@ -729,16 +775,29 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
             LOG_WARN("GTXLab: compact clamp allocation failed, using full-size clamp");
         }
     }
+    else if (packed)
+    {
+        created = _colorClamp->CreateBufferResource(Device, InColor, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 0, 0, true);
+        _packedClampUsed = created;
+        if (!created)
+        {
+            _packedClampSupported = false;
+            LOG_WARN("GTXLab: packed allocation failed, using FP16 clamp");
+        }
+    }
     if (!created && !_colorClamp->CreateBufferResource(Device, InColor, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
         return InColor;
 
     const auto destDesc = _colorClamp->Buffer()->GetDesc();
     if (_lastClampSourceWidth != sourceDesc.Width || _lastClampSourceHeight != sourceDesc.Height ||
-        _lastClampWidth != destDesc.Width || _lastClampHeight != destDesc.Height)
+        _lastClampWidth != destDesc.Width || _lastClampHeight != destDesc.Height ||
+        _packedClampUsed != _packedClampPrevious)
     {
         LOG_INFO("GTXLab color clamp: source={}x{} active={}x{} destination={}x{} compact={}",
                  sourceDesc.Width, sourceDesc.Height, renderWidth, renderHeight,
                  destDesc.Width, destDesc.Height, _compactClampUsed);
+        LOG_INFO("GTXLab clamp destination: packed={} format={} allocation_KiB={}", _packedClampUsed,
+                 static_cast<unsigned>(destDesc.Format), ScratchAllocationBytes(_colorClamp->Buffer()) / 1024);
         _lastClampSourceWidth = sourceDesc.Width;
         _lastClampSourceHeight = sourceDesc.Height;
         _lastClampWidth = static_cast<uint32_t>(destDesc.Width);
@@ -747,22 +806,19 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
 
     _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
-    // Only full-sized linear R11G11B10 textures qualify. The fused pass writes
-    // every destination pixel and preserves the RGBA16F sanitization and exposure math.
-    if (fusedSource != nullptr && cfg.GTXLabFusedColorExposure.value_or_default() &&
-        _customAutoExposure && _autoExposure && _autoExposure->CanFuseClamp() &&
-        !_compactClampUsed && !DynamicResolution() && !GetSubrect(SubrectSlot::Color).HasOffset() &&
-        !cfg.OutputScalingEnabled.value_or_default() && !cfg.FsrDebugView.value_or_default() &&
-        !cfg.FsrNonLinearColorSpace.value_or_default() && !cfg.FsrNonLinearSRGB.value_or_default() &&
-        !cfg.FsrNonLinearPQ.value_or_default() &&
-        sourceDesc.Format == DXGI_FORMAT_R11G11B10_FLOAT &&
-        sourceDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
-        sourceDesc.DepthOrArraySize == 1 && sourceDesc.MipLevels == 1 && sourceDesc.SampleDesc.Count == 1 &&
-        sourceDesc.Width == renderWidth && sourceDesc.Height == renderHeight &&
-        destDesc.Width == renderWidth && destDesc.Height == renderHeight)
+    if (fuse && destDesc.Width == renderWidth && destDesc.Height == renderHeight)
     {
         *fusedSource = InColor;
         return _colorClamp->Buffer();
+    }
+
+    if (_packedClampUsed)
+    {
+        // Never feed an unexpected layout to the standalone FP16 clamp.
+        _packedClampSupported = false;
+        _packedClampUsed = false;
+        if (!_colorClamp->CreateBufferResource(Device, InColor, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+            return InColor;
     }
 
     // GTXLab: EvaluateInternal is already covered by UpscalerTime. Avoid
