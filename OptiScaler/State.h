@@ -230,6 +230,8 @@ class State
     // The next successful primary upscale acknowledges the observed generation.
     std::atomic<uint64_t> gtxUpscalerReleaseEpoch { 0 };
     std::atomic<uint64_t> gtxUpscalerReadyEpoch { 0 };
+    // Only a timestamp crosses between the FSR timing reader and the XeFG present thread.
+    std::atomic<uint64_t> gtxFsrSlowBlockMs { 0 };
     bool GtxUpscalerTransitionPending() const
     {
         return gtxUpscalerReleaseEpoch.load() != gtxUpscalerReadyEpoch.load();

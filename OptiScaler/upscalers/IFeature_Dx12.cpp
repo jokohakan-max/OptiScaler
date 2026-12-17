@@ -373,6 +373,7 @@ bool IFeature_Dx12::Init(ID3D12Device* InDevice, ID3D12GraphicsCommandList* InCo
             OutputScaler = std::make_unique<OS_Dx12>("Output Scaling", InDevice, (TargetWidth() < DisplayWidth()));
         _gpuStageStats = {};
         _lastGpuStageReportMs = 0;
+        _fsrCost = {};
         RCAS = std::make_unique<RCAS_Dx12>("RCAS", InDevice);
         // FFX creates its bias shader only when a usable input mask requests it.
         // Other backends retain their existing allocation behavior.
@@ -996,6 +997,59 @@ void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
              SUCCEEDED(hrNonlocal) ? nonlocal.CurrentUsage / MiB : 0ull, SUCCEEDED(hrNonlocal));
 }
 
+void IFeature_Dx12::ObserveFsrCost(ULONGLONG now, double ms)
+{
+    auto& state = State::Instance();
+    if (state.currentFeature != this || GetUpscalerType() != Upscaler::FFX)
+        return;
+
+    auto& cost = _fsrCost;
+    if (cost.width != RenderWidth() || cost.height != RenderHeight() || cost.targetWidth != TargetWidth() ||
+        cost.targetHeight != TargetHeight() || (cost.lastMs && now - cost.lastMs > 60000))
+    {
+        cost = {};
+        cost.width = RenderWidth();
+        cost.height = RenderHeight();
+        cost.targetWidth = TargetWidth();
+        cost.targetHeight = TargetHeight();
+        state.gtxFsrSlowBlockMs.store(0, std::memory_order_relaxed);
+    }
+
+    // Drop a partial block across a pause. Freeze the earlier cost for 15 s
+    // so the first slow frames cannot train their own reference.
+    if (cost.lastMs && now - cost.lastMs >= 1000)
+    {
+        cost.gapMs = now;
+        cost.sum = 0.0;
+        cost.samples = cost.elevated = 0;
+        state.gtxFsrSlowBlockMs.store(0, std::memory_order_relaxed);
+    }
+    cost.lastMs = now;
+    cost.sum += ms;
+    if (ms >= 1.25 * cost.baseline)
+        ++cost.elevated;
+    if (++cost.samples < 16)
+        return;
+
+    const double avg = cost.sum / cost.samples;
+    if (cost.gapMs && now - cost.gapMs <= 15000 && cost.blocks >= 6)
+    {
+        // A single expensive frame must not certify an entire block.
+        const bool high = cost.elevated >= 12 && avg >= 1.35 * cost.baseline;
+        state.gtxFsrSlowBlockMs.store(high ? now : 0, std::memory_order_relaxed);
+        if (high)
+            LOG_INFO("GTXLab post-gap FSR: baseline_ms={:.3f} block_ms={:.3f} elevated={}/16", cost.baseline, avg,
+                     cost.elevated);
+    }
+    else
+    {
+        cost.baseline = cost.blocks ? 0.875 * cost.baseline + 0.125 * avg : avg;
+        cost.blocks = std::min(cost.blocks + 1, 100u);
+    }
+    cost.sum = 0.0;
+    cost.samples = cost.elevated = 0;
+}
+
 void IFeature_Dx12::ReportGpuStageTimes()
 {
     const std::array<std::optional<double>, 3> values { lastUpscalerTime, lastRcasTime, lastOutputScalingTime };
@@ -1010,6 +1064,8 @@ void IFeature_Dx12::ReportGpuStageTimes()
     }
 
     const auto now = GetTickCount64();
+    if (lastUpscalerTime && std::isfinite(*lastUpscalerTime) && *lastUpscalerTime > 0.0 && *lastUpscalerTime < 250.0)
+        ObserveFsrCost(now, *lastUpscalerTime);
     if (_lastGpuStageReportMs == 0)
     {
         _lastGpuStageReportMs = now;

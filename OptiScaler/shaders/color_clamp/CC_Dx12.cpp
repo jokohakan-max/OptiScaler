@@ -16,6 +16,10 @@ bool ColorClamp_Dx12::CreateBufferResource(ID3D12Device* InDevice, ID3D12Resourc
     if (result && _buffer != oldBuffer)
     {
         _buffer->SetName(L"ColorClamp_Buffer");
+        _viewId = _nextViewId.fetch_add(1, std::memory_order_relaxed);
+        _viewFormat = format;
+        if (packed)
+            PrioritizeScratch(_buffer);
         _bufferState = InState;
     }
 

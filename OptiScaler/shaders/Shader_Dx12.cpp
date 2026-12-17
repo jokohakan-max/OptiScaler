@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Shader_Dx12.h"
+#include <Config.h>
 #include <d3dx/d3dx12.h>
 #include <misc/DeferredRelease.h>
 
@@ -178,6 +179,36 @@ bool Shader_Dx12::CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* I
 
     LOG_DEBUG("Created new one: {}x{}", inDesc.Width, inDesc.Height);
     return true;
+}
+
+void Shader_Dx12::PrioritizeScratch(ID3D12Resource* resource)
+{
+    if (!_device || !resource || !Config::Instance()->GTXLabScratchPriority.value_or_default())
+        return;
+
+    // Called once on creation for our own two committed intermediate textures.
+    // Never pin, evict, reserve memory or change a game or SDK resource.
+    const auto desc = resource->GetDesc();
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Format != DXGI_FORMAT_R11G11B10_FLOAT ||
+        desc.MipLevels != 1 || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count != 1 ||
+        desc.Width > 2560 || desc.Height > 1440)
+        return;
+
+    D3D12_HEAP_PROPERTIES props {};
+    D3D12_HEAP_FLAGS flags {};
+    if (FAILED(resource->GetHeapProperties(&props, &flags)) || props.Type != D3D12_HEAP_TYPE_DEFAULT)
+        return;
+
+    ComPtr<ID3D12Device1> device1;
+    auto result = _device->QueryInterface(IID_PPV_ARGS(device1.GetAddressOf()));
+    if (SUCCEEDED(result) && device1)
+    {
+        ID3D12Pageable* target = resource;
+        const auto priority = D3D12_RESIDENCY_PRIORITY_HIGH;
+        result = device1->SetResidencyPriority(1, &target, &priority);
+    }
+    LOG_INFO("GTXLab scratch priority: shader={} size={}x{} result={:#x}", _name, desc.Width, desc.Height,
+             static_cast<UINT>(result));
 }
 
 void Shader_Dx12::SetBufferState(ID3D12GraphicsCommandList* InCommandList, D3D12_RESOURCE_STATES InState,

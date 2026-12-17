@@ -276,6 +276,7 @@ bool RCAS_Dx12::CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InS
     if (result && _buffer != oldBuffer)
     {
         _buffer->SetName(L"RCAS_DA_Buffer");
+        PrioritizeScratch(_buffer);
         _bufferState = InState;
     }
 

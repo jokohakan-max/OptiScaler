@@ -45,6 +45,17 @@ class IFeature_Dx12 : public virtual IFeature
     ULONGLONG _lastGpuStageReportMs = 0;
     void ReportGpuStageTimes();
 
+    // Compare only the same FSR instance, render size and output size.
+    struct FsrCostHistory
+    {
+        ULONGLONG lastMs = 0, gapMs = 0;
+        unsigned width = 0, height = 0, targetWidth = 0, targetHeight = 0;
+        double baseline = 0.0, sum = 0.0;
+        unsigned blocks = 0, samples = 0, elevated = 0;
+    };
+    FsrCostHistory _fsrCost {};
+    void ObserveFsrCost(ULONGLONG now, double ms);
+
     // Independent process memory diagnostics, including when no FG swapchain is in use.
     Microsoft::WRL::ComPtr<IDXGIAdapter3> _gtxMemoryAdapter;
     LUID _gtxMemoryLuid {};

@@ -7,6 +7,8 @@
 
 #define AE_NUM_OF_HEAPS 3
 
+class ColorClamp_Dx12;
+
 // Computes an FSR2 style auto exposure from the renderSize part of color into a 1x1 R32_FLOAT texture
 class AE_Dx12 : public Shader_Dx12
 {
@@ -25,6 +27,7 @@ class AE_Dx12 : public Shader_Dx12
 
     FrameDescriptorHeap _frameHeaps[AE_NUM_OF_HEAPS];
     std::array<bool, AE_NUM_OF_HEAPS> _dataViewReady {};
+    std::array<uint64_t, AE_NUM_OF_HEAPS> _clampViews {};
 
     // [0] smoothed log luma, [1..] per group sums
     ID3D12Resource* _data = nullptr;
@@ -43,7 +46,8 @@ class AE_Dx12 : public Shader_Dx12
     // Leaves Exposure() in NON_PIXEL_SHADER_RESOURCE
     bool Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InColor, uint32_t InRenderWidth,
                   uint32_t InRenderHeight, float InPreExposure, float InDeltaTimeSeconds, bool InReset,
-                  bool MeasureGpuTime = true, ID3D12Resource* FusedClampOutput = nullptr);
+                  bool MeasureGpuTime = true, ID3D12Resource* FusedClampOutput = nullptr,
+                  ColorClamp_Dx12* FusedOwner = nullptr);
 
     bool CanFuseClamp() const { return _init && _wavePipeline; }
 

@@ -557,7 +557,8 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         {
             exposureReady = _autoExposure->Dispatch(InCommandList, fusedClampSource, params.renderSize.width,
                                                      params.renderSize.height, params.preExposure,
-                                                     params.frameTimeDelta / 1000.0f, params.reset, false, paramColor);
+                                                     params.frameTimeDelta / 1000.0f, params.reset, false, paramColor,
+                                                     _colorClamp.get());
             if (!exposureReady)
             {
                 // Dispatch can fail before recording work (e.g. data allocation).

@@ -119,7 +119,7 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
         _recoveryUsageBytes = _recoveryOverBytes = 0;
         _recoveryInterrupted = false;
         _previousGameMs = _gameDeltaMax = _gameDeltaSum = 0.0;
-        _gameDeltaCount = 0;
+        _gameDeltaCount = _recoverySlowFrames = 0;
         _memoryBudgetAdapter.Reset();
         _memoryBudgetAdapterLuid = {};
         _lastTimingReportMs = 0;
@@ -877,6 +877,8 @@ void XeFG_Dx12::ClearRecoveryHistory(const char* reason)
     _recoveryBaselineMs = _recoveryBeforeMs = _recoveryAfterSum = 0.0;
     _recoveryBaselineOverBytes = _recoveryAnchorBytes = 0;
     _recoveryAfterSamples = _recoveryAfterWindows = 0;
+    _recoveryGapMs = _recoveryBeforeSamples = 0;
+    _recoveryBeforeSum = 0.0;
     _recoveryInterpolationCount = -1;
 }
 
@@ -917,6 +919,7 @@ void XeFG_Dx12::ObserveRecoveryTransition()
         if (_recoveryAttemptMs != 0)
             ClearRecoveryHistory("upscaler_changed");
         _recoveryInterrupted = true;
+        _recoveryGapMs = 0;
         // Do not freeze an untrained baseline during startup feature creation.
         if (_recoveryBaselineSamples >= 3)
             ArmRecoveryEpisode(now, "upscaler_release");
@@ -941,7 +944,11 @@ void XeFG_Dx12::ObserveRecoveryTransition()
         if (foreground != nullptr)
             GetWindowThreadProcessId(foreground, &pid);
         if (pid == GetCurrentProcessId())
+        {
             ArmRecoveryEpisode(now, "present_gap");
+            if (_recoveryStartedMs && !_recoveryAttempted)
+                _recoveryGapMs = now;
+        }
     }
     if (_recoveryStartedMs != 0 && _recoveryReadyMs == 0 &&
         !state.GtxUpscalerTransitionPending())
@@ -1082,10 +1089,29 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
              _recoveryOverBytes / (1024ull * 1024), _recoverySlowWindows);
     if (meanMs >= threshold)
     {
-        if (++_recoverySlowWindows >= 2)
+        if (!_recoverySlowWindows)
+        {
+            _recoveryBeforeSum = 0.0;
+            _recoveryBeforeSamples = 0;
+        }
+        _recoveryBeforeSum += meanMs * _timingSamples;
+        _recoveryBeforeSamples += _timingSamples;
+
+        // After a foreground gap only, allow a single *complete* five-second
+        // window when both clocks and FSR independently show a sustained jump.
+        const auto slowBlock = state.gtxFsrSlowBlockMs.load(std::memory_order_relaxed);
+        const bool severe = Config::Instance()->GTXLabXeFGGapRecovery.value_or_default() && _recoveryGapMs &&
+                            _lastTimingReportMs >= _recoveryGapMs && now - _recoveryGapMs <= 15000 &&
+                            slowBlock > _recoveryGapMs && now - slowBlock <= 3500 && _recoveryBaselineSamples >= 6 &&
+                            _recoveryOverBytes >= 192ull * 1024 * 1024 && _timingSamples >= 24 &&
+                            _recoverySlowFrames * 5 >= _timingSamples * 4 &&
+                            meanMs >= std::max(100.0, 1.70 * _recoveryBaselineMs);
+        if (++_recoverySlowWindows >= 2 || severe)
         {
             _recoveryRequested = true;
-            _recoveryBeforeMs = meanMs;
+            _recoveryBeforeMs = _recoveryBeforeSum / _recoveryBeforeSamples;
+            LOG_INFO("GTXLab recovery evidence: severe_gap={} slow_frames={} window_frames={} before_samples={}",
+                     severe, _recoverySlowFrames, _timingSamples, _recoveryBeforeSamples);
         }
     }
     else
@@ -1144,6 +1170,12 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
     if (_lastTimingReportMs == 0)
         _lastTimingReportMs = now;
     ++_timingSamples;
+    if (_recoveryGapMs)
+    {
+        const auto slow = std::max(90.0, 1.5 * _recoveryBaselineMs);
+        if (gameMs >= slow && optiMs >= slow)
+            ++_recoverySlowFrames;
+    }
     if (fallback)
         ++_timingFallbacks;
 
@@ -1203,7 +1235,7 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
                           std::max(_gameTimeMax, _optiTimeMax),
                           foregroundPid == GetCurrentProcessId() && window != nullptr && !IsIconic(window));
     _recoveryInterrupted = false;
-    _gameDeltaCount = 0;
+    _gameDeltaCount = _recoverySlowFrames = 0;
     _gameDeltaSum = _gameDeltaMax = 0.0;
     _lastTimingReportMs = now;
     _timingSamples = _timingFallbacks = _invalidGameTimes = _invalidOptiTimes = 0;

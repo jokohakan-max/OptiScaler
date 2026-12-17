@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "AE_Dx12.h"
+#include <shaders/color_clamp/CC_Dx12.h>
 
 #include "AE_Common.h"
 #include "precompile/AE_Shader.h"
@@ -84,13 +85,16 @@ bool AE_Dx12::EnsureDataBuffer(uint32_t InElements)
 
 bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InColor, uint32_t InRenderWidth,
                        uint32_t InRenderHeight, float InPreExposure, float InDeltaTimeSeconds, bool InReset,
-                       bool MeasureGpuTime, ID3D12Resource* FusedClampOutput)
+                       bool MeasureGpuTime, ID3D12Resource* FusedClampOutput, ColorClamp_Dx12* FusedOwner)
 {
     if (!_init || _device == nullptr || InCmdList == nullptr || InColor == nullptr || InRenderWidth == 0 ||
         InRenderHeight == 0)
         return false;
 
     if (FusedClampOutput != nullptr && !CanFuseClamp())
+        return false;
+    if (FusedOwner && (!FusedClampOutput || FusedOwner->_buffer != FusedClampOutput ||
+                       FusedOwner->_bufferState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
         return false;
 
     LOG_DEBUG("[{0}] Start!", _name);
@@ -123,10 +127,18 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
         _dataViewReady[_counter] = true;
     }
 
+    // Refresh only the active slot. A new allocation has its own identity
+    // even when the allocator recycled a previous COM address.
+    const auto viewId = FusedOwner ? FusedOwner->_viewId : 0;
     if (FusedClampOutput != nullptr)
-        CreateUnorderedAccessView(_device, FusedClampOutput, currentHeap.GetUavCPU(2), 0);
+    {
+        if (!viewId || viewId != _clampViews[_counter])
+            CreateUnorderedAccessView(_device, FusedClampOutput, currentHeap.GetUavCPU(2), 0);
+        _clampViews[_counter] = viewId;
+    }
     else
     {
+        _clampViews[_counter] = 0;
         D3D12_UNORDERED_ACCESS_VIEW_DESC nullUav {};
         nullUav.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         nullUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
@@ -167,7 +179,10 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
     // Per tile log luma sums
     // 0 = ordinary, 1 = reduce, 2 = fused FP16, 3 = fused packed RGB.
     if (FusedClampOutput != nullptr)
-        constants.PassIndex = FusedClampOutput->GetDesc().Format == DXGI_FORMAT_R11G11B10_FLOAT ? 3 : 2;
+    {
+        const auto format = FusedOwner ? FusedOwner->_viewFormat : FusedClampOutput->GetDesc().Format;
+        constants.PassIndex = format == DXGI_FORMAT_R11G11B10_FLOAT ? 3 : 2;
+    }
     InCmdList->SetComputeRoot32BitConstants(0, sizeof(constants) / sizeof(uint32_t), &constants, 0);
     InCmdList->Dispatch(groupCountX, groupCountY, 1);
 
@@ -178,7 +193,20 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
     InCmdList->SetComputeRoot32BitConstant(0, 1, offsetof(InternalConstants, PassIndex) / sizeof(uint32_t));
     InCmdList->Dispatch(1, 1, 1);
 
-    SetBufferState(InCmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, _exposure, &_exposureState);
+    const auto readState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    if (FusedOwner)
+    {
+        // Both writes have finished recording. Keep both transitions and
+        // update both owners so the caller's fallback transition is a no-op.
+        const D3D12_RESOURCE_BARRIER barriers[] = {
+            CD3DX12_RESOURCE_BARRIER::Transition(_exposure, _exposureState, readState),
+            CD3DX12_RESOURCE_BARRIER::Transition(FusedClampOutput, FusedOwner->_bufferState, readState)
+        };
+        InCmdList->ResourceBarrier(_countof(barriers), barriers);
+        FusedOwner->_bufferState = _exposureState = readState;
+    }
+    else
+        SetBufferState(InCmdList, readState, _exposure, &_exposureState);
 
     _historyValid = true;
 

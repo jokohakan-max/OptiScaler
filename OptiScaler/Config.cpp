@@ -318,6 +318,7 @@ bool Config::Reload(std::filesystem::path iniPath)
             GTXLabWaveAutoExposure.set_from_config(readBool("FSR", "GTXLabWaveAutoExposure"));
             GTXLabFusedColorExposure.set_from_config(readBool("FSR", "GTXLabFusedColorExposure"));
             GTXLabPackedColorClamp.set_from_config(readBool("FSR", "GTXLabPackedColorClamp"));
+            GTXLabScratchPriority.set_from_config(readBool("FSR", "GTXLabScratchPriority"));
             FfxUpscalerIndex.set_from_config(readInt("FSR", "UpscalerIndex"));
 
             // Custom upscalers have a section named after their folder
@@ -794,11 +795,13 @@ bool Config::Reload(std::filesystem::path iniPath)
             GTXLabXeFGFrameSlotGuard.set_from_config(readBool("fakenvapi", "GTXLabXeFGFrameSlotGuard"));
             GTXLabXeFGTemporalGuard.set_from_config(readBool("fakenvapi", "GTXLabXeFGTemporalGuard"));
             GTXLabXeFGPerformanceRecovery.set_from_config(readBool("fakenvapi", "GTXLabXeFGPerformanceRecovery"));
+            GTXLabXeFGGapRecovery.set_from_config(readBool("fakenvapi", "GTXLabXeFGGapRecovery"));
             GTXLabXeFGRightSizeCapacity.set_from_config(readBool("fakenvapi", "GTXLabXeFGRightSizeCapacity"));
             GTXLabResourceIntelligenceTracker.set_from_config(readBool("fakenvapi", "GTXLabResourceIntelligenceTracker"));
             GTXLabRITDetailedHeaps.set_from_config(readBool("fakenvapi", "GTXLabRITDetailedHeaps"));
             GTXLabXeLLCappedInvalidRetryGuard.set_from_config(readBool("fakenvapi", "GTXLabXeLLCappedInvalidRetryGuard"));
             GTXLabXeLLUncappedProbe.set_from_config(readBool("fakenvapi", "GTXLabXeLLUncappedProbe"));
+            GTXLabXeLLRetryPacing.set_from_config(readBool("fakenvapi", "GTXLabXeLLRetryPacing"));
             FN_ForceLatencyFlex.set_from_config(readBool("fakenvapi", "ForceLatencyFlex"));
 
             if (auto v = readEnum<LFXMode>("fakenvapi", "LatencyFlexMode"))
@@ -1682,6 +1685,8 @@ bool Config::SaveIni()
                      GetBoolValue(Instance()->GTXLabFusedColorExposure.value_for_config()).c_str());
         ini.SetValue("FSR", "GTXLabPackedColorClamp",
                      GetBoolValue(Instance()->GTXLabPackedColorClamp.value_for_config()).c_str());
+        ini.SetValue("FSR", "GTXLabScratchPriority",
+                     GetBoolValue(Instance()->GTXLabScratchPriority.value_for_config()).c_str());
         ini.SetValue("FSR", "UpscalerIndex", GetIntValue(Instance()->FfxUpscalerIndex.value_for_config()).c_str());
 
         {
@@ -2104,6 +2109,8 @@ bool Config::SaveIni()
                      GetBoolValue(Instance()->GTXLabXeFGTemporalGuard.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "GTXLabXeFGPerformanceRecovery",
                      GetBoolValue(Instance()->GTXLabXeFGPerformanceRecovery.value_for_config()).c_str());
+        ini.SetValue("fakenvapi", "GTXLabXeFGGapRecovery",
+                     GetBoolValue(Instance()->GTXLabXeFGGapRecovery.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "GTXLabXeFGRightSizeCapacity",
                      GetBoolValue(Instance()->GTXLabXeFGRightSizeCapacity.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "GTXLabResourceIntelligenceTracker",
@@ -2114,6 +2121,8 @@ bool Config::SaveIni()
                      GetBoolValue(Instance()->GTXLabXeLLCappedInvalidRetryGuard.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "GTXLabXeLLUncappedProbe",
                      GetBoolValue(Instance()->GTXLabXeLLUncappedProbe.value_for_config()).c_str());
+        ini.SetValue("fakenvapi", "GTXLabXeLLRetryPacing",
+                     GetBoolValue(Instance()->GTXLabXeLLRetryPacing.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "ForceLatencyFlex",
                      GetBoolValue(Instance()->FN_ForceLatencyFlex.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "LatencyFlexMode",

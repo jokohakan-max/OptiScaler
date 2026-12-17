@@ -1,5 +1,6 @@
 #pragma once
 #include <d3d12.h>
+#include <atomic>
 #include <d3dx/d3dx12.h>
 #include <shaders/Shader_Dx12Utils.h>
 #include <shaders/Shader_Dx12.h>
@@ -17,6 +18,11 @@ class ColorClamp_Dx12 : public Shader_Dx12
     FrameDescriptorHeap _frameHeaps[CC_NUM_OF_HEAPS];
 
     ID3D12Resource* _buffer = nullptr;
+    // The AE descriptor ring may outlive this object or a specific allocation.
+    friend class AE_Dx12;
+    inline static std::atomic<uint64_t> _nextViewId { 1 };
+    uint64_t _viewId = 0;
+    DXGI_FORMAT _viewFormat = DXGI_FORMAT_UNKNOWN;
     D3D12_RESOURCE_STATES _bufferState = D3D12_RESOURCE_STATE_COMMON;
 
     UINT InNumThreadsX = 16;

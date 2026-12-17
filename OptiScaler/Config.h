@@ -563,6 +563,7 @@ class Config
     CustomOptional<bool> GTXLabWaveAutoExposure { true };
     CustomOptional<bool> GTXLabFusedColorExposure { true };
     CustomOptional<bool> GTXLabPackedColorClamp { true };
+    CustomOptional<bool> GTXLabScratchPriority { true };
     CustomOptional<int> FfxUpscalerIndex { 0 };
     // Custom upscaler name (misc/CustomProviders.h) of each API, stored in the API's upscaler setting in place of
     // the upscaler it runs as, empty for the regular upscalers
@@ -799,11 +800,13 @@ class Config
     CustomOptional<bool> GTXLabXeFGFrameSlotGuard { true };
     CustomOptional<bool> GTXLabXeFGTemporalGuard { true };
     CustomOptional<bool> GTXLabXeFGPerformanceRecovery { true };
+    CustomOptional<bool> GTXLabXeFGGapRecovery { true };
     CustomOptional<bool> GTXLabXeFGRightSizeCapacity { true };
     CustomOptional<bool> GTXLabResourceIntelligenceTracker { true };
     CustomOptional<bool> GTXLabRITDetailedHeaps { false };
     CustomOptional<bool> GTXLabXeLLCappedInvalidRetryGuard { true };
     CustomOptional<bool> GTXLabXeLLUncappedProbe { false };
+    CustomOptional<bool> GTXLabXeLLRetryPacing { true };
     CustomOptional<bool> FN_ForceLatencyFlex { false };
     CustomOptional<LFXMode> FN_LatencyFlexMode { LFXMode::Conservative };
     CustomOptional<ForceReflex> FN_ForceReflex { ForceReflex::InGame };

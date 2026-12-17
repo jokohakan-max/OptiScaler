@@ -62,6 +62,10 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     bool _recoveryResumeReported = false;
     UINT64 _recoveryUsageBytes = 0, _recoveryAnchorBytes = 0;
     ULONGLONG _recoveryResumeMs = 0;
+    ULONGLONG _recoveryGapMs = 0;
+    unsigned _recoverySlowFrames = 0;
+    unsigned _recoveryBeforeSamples = 0;
+    double _recoveryBeforeSum = 0.0;
     double _recoveryAfterSum = 0.0;
     unsigned _recoveryAfterSamples = 0, _recoveryAfterWindows = 0;
     int _recoveryInterpolationCount = -1;
