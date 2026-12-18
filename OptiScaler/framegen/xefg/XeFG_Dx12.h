@@ -33,6 +33,8 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     double _previousPresentTimeMs = 0.0;
     double _presentIntervalMs = 0.0;
     float _previousRawTimingMs = 0.0f;
+    UINT64 _lastSubmittedInput = 0;
+    unsigned _sequentialInputs = 0;
     unsigned _staleTimingCorrections = 0;
     // Successful SDK resource tags, indexed by slot and exact internal frame ID.
     std::atomic<UINT64> _depthTaggedFrame[BUFFER_COUNT] {};

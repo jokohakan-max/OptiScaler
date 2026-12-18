@@ -24,6 +24,8 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
     uint64_t _lastClampSourceWidth = 0;
     uint32_t _lastClampSourceHeight = 0, _lastClampWidth = 0, _lastClampHeight = 0;
     uint32_t _loggedRenderWidth = 0, _loggedRenderHeight = 0;
+    uint32_t _activeRenderWidth = 0, _activeRenderHeight = 0, _activeOutputWidth = 0, _activeOutputHeight = 0;
+    unsigned _dimensionChanges = 0;
     bool _firstDispatchLogged = false;
     ULONGLONG _dispatchWindowStart = 0, _lastDispatchTick = 0;
     unsigned _dispatchCount = 0, _dispatchGaps = 0, _dispatchLongGaps = 0;

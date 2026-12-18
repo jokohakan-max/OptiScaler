@@ -726,7 +726,13 @@ float ComputeAdaptiveSharpness(int2 pixelCoord)
     {
         float2 mv;
 
-        if (DisplaySizeMV > 0)
+        // CSMain passes a display-clamped coordinate. With matching extents
+        // the pixel-centre mapping rounds to the same integer for every texel.
+        if (MotionWidth == DisplayWidth && MotionHeight == DisplayHeight)
+        {
+            mv = Motion.Load(int3(pixelCoord, 0)).rg;
+        }
+        else if (DisplaySizeMV > 0)
         {
             mv = LoadMotion(pixelCoord);
         }
@@ -796,22 +802,24 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     const float centreLuma = TileLuma(source.rgb);
     s_luma[GTid.y + BORDER][GTid.x + BORDER] = centreLuma;
 
-    // Top and bottom halo rows, then the two side strips. No overlapping writes.
-    const uint horizontalHalo = 2 * BORDER * TILE;
-    const uint haloCount = horizontalHalo + 16 * 2 * BORDER;
+    // The first 64 threads of a 20x20 tile fill two 16-wide rows on
+    // each edge. The side strips own all corners. Both strip widths
+    // are powers of two; no quotient/remainder by 20 or 18 is needed.
+    const uint horizontalHalo = 16 * 2 * BORDER;
+    const uint haloCount = horizontalHalo + TILE * 2 * BORDER;
     if (GIndex < haloCount)
     {
         int2 local;
         if (GIndex < horizontalHalo)
         {
-            const uint row = GIndex / TILE;
-            local = int2(GIndex % TILE, row < BORDER ? row : row + 16);
+            const uint row = GIndex >> 4;
+            local = int2(BORDER + (GIndex & 15u), row < BORDER ? row : row + 16);
         }
         else
         {
             const uint strip = GIndex - horizontalHalo;
             const uint column = strip % (2 * BORDER);
-            local = int2(column < BORDER ? column : column + 16, BORDER + strip / (2 * BORDER));
+            local = int2(column < BORDER ? column : column + 16, strip / (2 * BORDER));
         }
         s_luma[local.y][local.x] = TileLuma(LoadColor(groupOrigin + local));
     }

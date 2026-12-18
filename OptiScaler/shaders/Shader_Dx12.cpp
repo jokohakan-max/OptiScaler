@@ -229,7 +229,7 @@ void Shader_Dx12::SetBufferState(ID3D12GraphicsCommandList* InCommandList, D3D12
 }
 
 // From DirectXHelpers.cpp licensed under MIT
-void Shader_Dx12::CreateShaderResourceView(ID3D12Device* device, ID3D12Resource* tex,
+D3D12_RESOURCE_DESC Shader_Dx12::CreateShaderResourceView(ID3D12Device* device, ID3D12Resource* tex,
                                            D3D12_CPU_DESCRIPTOR_HANDLE srvDescriptor, DXGI_FORMAT format,
                                            bool translateTypeless)
 {
@@ -304,9 +304,10 @@ void Shader_Dx12::CreateShaderResourceView(ID3D12Device* device, ID3D12Resource*
     }
 
     device->CreateShaderResourceView(tex, &srvDesc, srvDescriptor);
+    return desc;
 }
 
-void Shader_Dx12::CreateUnorderedAccessView(ID3D12Device* device, ID3D12Resource* tex,
+D3D12_RESOURCE_DESC Shader_Dx12::CreateUnorderedAccessView(ID3D12Device* device, ID3D12Resource* tex,
                                             D3D12_CPU_DESCRIPTOR_HANDLE uavDescriptor, uint32_t mipLevel,
                                             bool translateTypeless)
 {
@@ -376,6 +377,7 @@ void Shader_Dx12::CreateUnorderedAccessView(ID3D12Device* device, ID3D12Resource
         throw std::invalid_argument("unknown resource dimension");
     }
     device->CreateUnorderedAccessView(tex, nullptr, &uavDesc, uavDescriptor);
+    return desc;
 }
 
 void Shader_Dx12::CreateRenderTargetView(ID3D12Device* device, ID3D12Resource* tex,

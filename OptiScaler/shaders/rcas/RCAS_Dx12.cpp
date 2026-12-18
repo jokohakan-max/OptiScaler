@@ -56,13 +56,10 @@ bool RCAS_Dx12::DispatchRCAS(ID3D12GraphicsCommandList* InCmdList, ID3D12Resourc
         return false;
 
     BindInputView(InResource, currentHeap);
-    CreateShaderResourceView(_device, InMotionVectors, currentHeap.GetSrvCPU(1));
-    CreateUnorderedAccessView(_device, OutResource, currentHeap.GetUavCPU(0), 0);
+    const auto mvsDesc = CreateShaderResourceView(_device, InMotionVectors, currentHeap.GetSrvCPU(1));
+    const auto outDesc = CreateUnorderedAccessView(_device, OutResource, currentHeap.GetUavCPU(0), 0);
 
     InternalConstants constants {};
-
-    auto outDesc = OutResource->GetDesc();
-    auto mvsDesc = InMotionVectors->GetDesc();
 
     constants.OutputWidth = (uint32_t) outDesc.Width;
     constants.OutputHeight = outDesc.Height;
@@ -95,15 +92,11 @@ bool RCAS_Dx12::DispatchDepthAdaptive(ID3D12PipelineState* pipelineState, ID3D12
         return false;
 
     BindInputView(InResource, currentHeap);
-    CreateShaderResourceView(_device, InMotionVectors, currentHeap.GetSrvCPU(1));
-    CreateShaderResourceView(_device, InDepth, currentHeap.GetSrvCPU(2));
-    CreateUnorderedAccessView(_device, OutResource, currentHeap.GetUavCPU(0), 0);
+    const auto mvsDesc = CreateShaderResourceView(_device, InMotionVectors, currentHeap.GetSrvCPU(1));
+    const auto depthDesc = CreateShaderResourceView(_device, InDepth, currentHeap.GetSrvCPU(2));
+    const auto outDesc = CreateUnorderedAccessView(_device, OutResource, currentHeap.GetUavCPU(0), 0);
 
     InternalConstantsDA constants {};
-
-    auto outDesc = OutResource->GetDesc();
-    auto mvsDesc = InMotionVectors->GetDesc();
-    auto depthDesc = InDepth->GetDesc();
 
     constants.OutputWidth = (uint32_t) outDesc.Width;
     constants.OutputHeight = outDesc.Height;
@@ -234,13 +227,10 @@ bool RCAS_Dx12::DispatchNeural(SharpenShader InShader, OptiVariant InVariant, ID
         return false;
 
     BindInputView(InResource, currentHeap);
-    CreateShaderResourceView(_device, InMotionVectors, currentHeap.GetSrvCPU(1));
-    CreateUnorderedAccessView(_device, OutResource, currentHeap.GetUavCPU(0), 0);
+    const auto mvsDesc = CreateShaderResourceView(_device, InMotionVectors, currentHeap.GetSrvCPU(1));
+    const auto outDesc = CreateUnorderedAccessView(_device, OutResource, currentHeap.GetUavCPU(0), 0);
 
     InternalConstantsBaba constants {};
-
-    auto outDesc = OutResource->GetDesc();
-    auto mvsDesc = InMotionVectors->GetDesc();
 
     constants.OutputWidth = (uint32_t) outDesc.Width;
     constants.OutputHeight = outDesc.Height;

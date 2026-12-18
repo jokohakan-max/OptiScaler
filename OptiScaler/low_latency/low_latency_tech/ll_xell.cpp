@@ -62,12 +62,11 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
                        forced_mode && inferred && !fallback && frame_id != 0 && uncappedByOpti &&
                        (intervalUs == 0 || cappedGuard);
     const auto invalidTicket = _invalidInferredRetry.load(std::memory_order_relaxed);
-    const auto tick = GetTickCount();
     const bool retryPacing = guard && cappedGuard && Config::Instance()->GTXLabXeLLRetryPacing.value_or_default();
     const bool sameId = guard && invalidTicket && static_cast<uint32_t>(invalidTicket >> 32) == frame_id;
     const bool samePace = retryPacing && sameId && pace.owner == this && pace.ticket == invalidTicket &&
                           pace.interval == intervalUs;
-    const auto age = static_cast<uint32_t>(tick - static_cast<uint32_t>(invalidTicket));
+    const auto age = sameId ? static_cast<uint32_t>(GetTickCount() - static_cast<uint32_t>(invalidTicket)) : 0u;
     const bool suppressInvalidRetry = sameId && age < (samePace && pace.repeated ? 400u : 100u);
 
     if (suppressInvalidRetry)
@@ -132,8 +131,11 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         if (result == XELL_RESULT_SUCCESS)
         {
             _lastSuccessfulSleepFrame.store(frame_id, std::memory_order_relaxed);
-            if (inferred)
-                _invalidInferredRetry.store(0, std::memory_order_relaxed);
+            if (inferred && invalidTicket != 0)
+            {
+                auto prior = invalidTicket;
+                _invalidInferredRetry.compare_exchange_strong(prior, 0, std::memory_order_relaxed);
+            }
         }
         else
         {
@@ -330,7 +332,10 @@ void XeLL::set_marker(IUnknown* pDevice, const MarkerParams& marker_params)
     switch (marker_params.marker_type)
     {
     case MarkerType::SIMULATION_START:
-        if (simulation_start_last_id.exchange(marker_params.frame_id) != marker_params.frame_id)
+        // On healthy frames avoid writing the retry ticket on both sides
+        // of the marker. Keep capped, uncapped and fallback waits intact.
+        if (simulation_start_last_id.exchange(marker_params.frame_id) != marker_params.frame_id &&
+            _invalidInferredRetry.load(std::memory_order_relaxed) != 0)
             _invalidInferredRetry.store(0, std::memory_order_relaxed);
 
         // Call sleep just before simulation start if sleep isn't getting called

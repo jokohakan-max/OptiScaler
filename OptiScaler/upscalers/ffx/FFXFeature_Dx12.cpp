@@ -602,6 +602,14 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                  params.renderSize.width, params.renderSize.height, params.upscaleSize.width, params.upscaleSize.height);
         LogLifecycleMemory("before-first-ffx-dispatch");
     }
+    // The exposure pass has already consumed the game's original reset.
+    // Discard stale reconstruction history only on resuming a dormant handle.
+    if (!params.reset && _lastDispatchTick != 0 && GetTickCount64() - _lastDispatchTick >= 2000 &&
+        State::Instance().gameName == "Starfield")
+    {
+        params.reset = true;
+        LOG_INFO("GTXLab FSR history reset after idle gap: handle={}", Handle()->Id);
+    }
     const auto cpuDispatchStart = std::chrono::steady_clock::now();
     auto result = FfxApiProxy::D3D12_Dispatch(&_context, &params.header);
     const double cpuDispatchMs = std::chrono::duration<double, std::milli>(
@@ -658,6 +666,16 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
             ++_dispatchLongGaps;
     }
     _lastDispatchTick = now;
+    if (_activeRenderWidth != params.renderSize.width || _activeRenderHeight != params.renderSize.height ||
+        _activeOutputWidth != params.upscaleSize.width || _activeOutputHeight != params.upscaleSize.height)
+    {
+        if (_lastDispatchTick != 0 && _activeRenderWidth != 0)
+            ++_dimensionChanges;
+        _activeRenderWidth = params.renderSize.width;
+        _activeRenderHeight = params.renderSize.height;
+        _activeOutputWidth = params.upscaleSize.width;
+        _activeOutputHeight = params.upscaleSize.height;
+    }
     ++_dispatchCount;
     _dispatchCpuSumMs += cpuDispatchMs;
     _dispatchCpuMaxMs = std::max(_dispatchCpuMaxMs, cpuDispatchMs);
@@ -674,6 +692,10 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         LOG_INFO("GTXLab FSR CPU dispatch: handle={} count={} avg_ms={:.3f} max_ms={:.3f} calls_ge5ms={}",
                  Handle()->Id, _dispatchCount, _dispatchCpuSumMs / _dispatchCount,
                  _dispatchCpuMaxMs, _dispatchCpuSlow);
+        LOG_INFO("GTXLab FSR active dimensions: frames={} render={}x{} output={}x{} changes={}",
+                 _dispatchCount, _activeRenderWidth, _activeRenderHeight, _activeOutputWidth, _activeOutputHeight,
+                 _dimensionChanges);
+        _dimensionChanges = 0;
         _dispatchCpuSumMs = _dispatchCpuMaxMs = 0.0;
         _dispatchCpuSlow = 0;
         _dispatchWindowStart = now;
@@ -765,6 +787,8 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
     packed = packed && _packedClampSupported.value_or(false);
 
     bool created = false;
+    D3D12_RESOURCE_DESC destDesc {};
+    bool reusePacked = false;
     if (compact)
     {
         created = _colorClamp->CreateBufferResource(Device, InColor, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -778,7 +802,16 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
     }
     else if (packed)
     {
-        created = _colorClamp->CreateBufferResource(Device, InColor, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 0, 0, true);
+        // The fused path already read the source. Use the same match as
+        // Shader_Dx12::CreateBufferResource, only for the live owned buffer.
+        if (auto* buffer = _colorClamp->Buffer())
+        {
+            destDesc = buffer->GetDesc();
+            reusePacked = destDesc.Width == sourceDesc.Width && destDesc.Height == sourceDesc.Height &&
+                          destDesc.Format == DXGI_FORMAT_R11G11B10_FLOAT;
+        }
+        created = reusePacked || _colorClamp->CreateBufferResource(
+                                     Device, InColor, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 0, 0, true);
         _packedClampUsed = created;
         if (!created)
         {
@@ -789,7 +822,8 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
     if (!created && !_colorClamp->CreateBufferResource(Device, InColor, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
         return InColor;
 
-    const auto destDesc = _colorClamp->Buffer()->GetDesc();
+    if (!reusePacked)
+        destDesc = _colorClamp->Buffer()->GetDesc();
     if (_lastClampSourceWidth != sourceDesc.Width || _lastClampSourceHeight != sourceDesc.Height ||
         _lastClampWidth != destDesc.Width || _lastClampHeight != destDesc.Height ||
         _packedClampUsed != _packedClampPrevious)

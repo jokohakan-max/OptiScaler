@@ -107,6 +107,8 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
         _resetAfterMissingInputs = false;
         _previousPresentTimeMs = _presentIntervalMs = 0.0;
         _previousRawTimingMs = 0.0f;
+        _lastSubmittedInput = 0;
+        _sequentialInputs = 0;
         _staleTimingCorrections = 0;
         for (size_t i = 0; i < BUFFER_COUNT; ++i)
         {
@@ -1579,6 +1581,23 @@ bool XeFG_Dx12::Dispatch()
         LOG_INFO("GTXLab: XeFG history reset after long frame gap ({:.2f} ms)", constData.frameRenderTime);
     }
 
+    // GetDispatchIndex advances even when a later tag fails. Track the
+    // last successful submission separately. Require eight clean advances before
+    // treating a jump as a cut so a steady non-unit stride cannot reset FG
+    // on every frame. Guard long real gaps even with a short cached delta.
+    const bool sequential = _lastSubmittedInput != 0 && willDispatchFrame == _lastSubmittedInput + 1;
+    constexpr unsigned armAfter = 8;
+    const bool skipped = _sequentialInputs >= armAfter && willDispatchFrame > _lastSubmittedInput && !sequential;
+    const bool presentGap = timingSource != FrameTimeSource::Zero && std::isfinite(_presentIntervalMs) &&
+                            _presentIntervalMs >= longFrameGapMs;
+    if (temporalGuard && !constData.resetHistory && _lastSubmittedInput != 0 && (skipped || presentGap) &&
+        !Config::Instance()->FGSkipReset.value_or_default() && inputState.gameName == "Starfield")
+    {
+        constData.resetHistory = true;
+        LOG_INFO("GTXLab XeFG continuity reset: previous={} current={} present_ms={:.2f}",
+                 _lastSubmittedInput, willDispatchFrame, _presentIntervalMs);
+    }
+
     if (_staleTimingCorrections > 0 && rawTimingMs < longFrameGapMs)
     {
         LOG_INFO("GTXLab XeFG stale timing episode ended: corrected={}", _staleTimingCorrections);
@@ -1676,6 +1695,8 @@ bool XeFG_Dx12::Dispatch()
     {
         _resetAfterMissingInputs = false;
         _previousRawTimingMs = rawTimingMs;
+        _sequentialInputs = sequential && !constData.resetHistory ? std::min(armAfter, _sequentialInputs + 1u) : 0u;
+        _lastSubmittedInput = willDispatchFrame;
     }
 
     LOG_DEBUG("Result: Ok");
