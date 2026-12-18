@@ -7,6 +7,7 @@
 
 #include "shaders/depth_invert/DI_Dx12.h"
 #include "XeFG_DynamicMFG.h"
+#include "GTXLabCamera.h"
 
 #include <atomic>
 #include <wrl/client.h>
@@ -95,6 +96,10 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
 
     // Dynamic MFG
     XeFG_DynamicMFG _dynamic;
+    GTXLabCamera::Direction _submittedForward {};
+    GTXLabCamera::Switch _combatSwitch {};
+    bool _reportedInfiniteProjection = false;
+    bool _reportedCameraBasis = false;
     void SetGenerationOff(bool off); // Dynamic MFG 1X
 
     std::unique_ptr<DI_Dx12> _depthInvert;

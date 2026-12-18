@@ -1280,6 +1280,7 @@ bool XeFG_Dx12::Dispatch()
     const auto velocityReady = ready.find(FG_ResourceType::Velocity);
     const bool temporalGuard = Config::Instance()->GTXLabXeFGTemporalGuard.value_or_default() &&
                                inputState.activeFgInput == FGInput::DLSSG;
+    const bool guardStarfield = temporalGuard && inputState.gameName == "Starfield";
     const auto depthFrame = _depthTaggedFrame[fIndex].load(std::memory_order_acquire);
     const auto velocityFrame = _velocityTaggedFrame[fIndex].load(std::memory_order_acquire);
     const bool mismatchedTags = temporalGuard && willDispatchFrame != 0 &&
@@ -1339,7 +1340,7 @@ bool XeFG_Dx12::Dispatch()
         const HWND window = _hwnd != nullptr ? _hwnd : state.currentSwapchainDesc.OutputWindow;
         const auto dynamic =
             _dynamic.Update(targetCount, _framesToInterpolate, _generationOff, state.lastFGPresentMs, window);
-        const bool dynamicChange = dynamic.ownChange;
+        bool dynamicChange = dynamic.ownChange;
 
         // 1X: frame generation off. XeFG keeps its count, so nothing is rebuilt, and turns back on in microseconds;
         // its first frame after that has no history and shows the real frame alone.
@@ -1347,6 +1348,18 @@ bool XeFG_Dx12::Dispatch()
             SetGenerationOff(dynamic.generationOff);
 
         targetCount = dynamic.count;
+
+        // Optional live 4x <-> 3x. Never change the configured count or capacity.
+        const bool eligible = guardStarfield && !dynamic.dynamic && !dynamic.generationOff &&
+                              !Config::Instance()->FGFollowsGame() && targetCount == 3 &&
+                              (_framesToInterpolate == 3 || _framesToInterpolate == 2);
+        const bool pressed = eligible && (GetAsyncKeyState(VK_F6) & 0x8000) &&
+                             (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_MENU) & 0x8000);
+        const bool switched = _combatSwitch.Update(eligible, pressed,
+                                                   pressed && window != nullptr && GetForegroundWindow() == window);
+        if (_combatSwitch.reduced)
+            targetCount = 2;
+        dynamicChange = dynamicChange || switched;
 
         if (_framesToInterpolate != targetCount)
         {
@@ -1363,7 +1376,13 @@ bool XeFG_Dx12::Dispatch()
             auto intResult = XeFGProxy::SetNumInterpolatedFrames()(_swapChainContext, targetCount);
 
             if (intResult == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+            {
                 _framesToInterpolate = targetCount;
+                if (switched)
+                    LOG_INFO("GTXLab XeFG combat switch: {}X (session only)", targetCount + 1);
+            }
+            else if (switched)
+                _combatSwitch.reduced = _framesToInterpolate == 2;
 
             if (intResult != XEFG_SWAPCHAIN_RESULT_SUCCESS)
             {
@@ -1457,7 +1476,21 @@ bool XeFG_Dx12::Dispatch()
 
     xefg_swapchain_frame_constant_data_t constData = {};
 
-    if (_cameraPosition[fIndex][0] != 0.0f || _cameraPosition[fIndex][1] != 0.0f || _cameraPosition[fIndex][2] != 0.0f)
+    GTXLabCamera::Direction cameraDirection {};
+    bool haveBasis = false;
+    if (guardStarfield)
+    {
+        const auto direction = [](const float* a) { return GTXLabCamera::Direction { a[0], a[1], a[2] }; };
+        cameraDirection = direction(_cameraForward[fIndex]);
+        haveBasis = GTXLabCamera::Basis(direction(_cameraRight[fIndex]), direction(_cameraUp[fIndex]), cameraDirection);
+        if (haveBasis && !_reportedCameraBasis)
+        {
+            LOG_INFO("GTXLab XeFG validated camera basis, turn guard available");
+            _reportedCameraBasis = true;
+        }
+    }
+
+    if (haveBasis || _cameraPosition[fIndex][0] != 0.0f || _cameraPosition[fIndex][1] != 0.0f || _cameraPosition[fIndex][2] != 0.0f)
     {
         XMVECTOR right = XMLoadFloat3(reinterpret_cast<const XMFLOAT3*>(_cameraRight[fIndex]));
         XMVECTOR up = XMLoadFloat3(reinterpret_cast<const XMFLOAT3*>(_cameraUp[fIndex]));
@@ -1495,8 +1528,20 @@ bool XeFG_Dx12::Dispatch()
         if (XMScalarNearEqual(cameraNear, cameraFar, 0.00001f))
             cameraFar++;
 
+        GTXLabCamera::Projection limit {};
+        const bool useLimit = guardStarfield && GTXLabCamera::Infinite(cameraNear, cameraFar, limit);
         auto projectionMatrix = XMMatrixPerspectiveFovLH(_cameraVFov[fIndex], _cameraAspectRatio[fIndex],
-                                                         cameraNear, cameraFar);
+                                                         useLimit ? 1.f : cameraNear, useLimit ? 2.f : cameraFar);
+        if (useLimit)
+        {
+            projectionMatrix.r[2] = XMVectorSet(0.f, 0.f, limit.scale, 1.f);
+            projectionMatrix.r[3] = XMVectorSet(0.f, 0.f, limit.offset, 0.f);
+            if (!_reportedInfiniteProjection)
+            {
+                LOG_INFO("GTXLab XeFG finite projection for infinite depth, reversed={}", limit.scale == 0.f);
+                _reportedInfiniteProjection = true;
+            }
+        }
         memcpy(constData.projectionMatrix, projectionMatrix.r, sizeof(projectionMatrix));
     }
     else
@@ -1598,6 +1643,15 @@ bool XeFG_Dx12::Dispatch()
                  _lastSubmittedInput, willDispatchFrame, _presentIntervalMs);
     }
 
+    // Only after eight consecutive clean submissions. Suppress stale interpolation
+    // on a camera cut larger than 60 degrees within one application frame.
+    if (haveBasis && sequential && _sequentialInputs >= armAfter && !constData.resetHistory &&
+        !Config::Instance()->FGSkipReset.value_or_default() && cameraDirection.Cut(_submittedForward))
+    {
+        constData.resetHistory = true;
+        LOG_INFO("GTXLab XeFG camera cut reset: frame={}", willDispatchFrame);
+    }
+
     if (_staleTimingCorrections > 0 && rawTimingMs < longFrameGapMs)
     {
         LOG_INFO("GTXLab XeFG stale timing episode ended: corrected={}", _staleTimingCorrections);
@@ -1696,6 +1750,7 @@ bool XeFG_Dx12::Dispatch()
         _resetAfterMissingInputs = false;
         _previousRawTimingMs = rawTimingMs;
         _sequentialInputs = sequential && !constData.resetHistory ? std::min(armAfter, _sequentialInputs + 1u) : 0u;
+        _submittedForward = haveBasis ? cameraDirection : GTXLabCamera::Direction {};
         _lastSubmittedInput = willDispatchFrame;
     }
 
