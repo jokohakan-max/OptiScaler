@@ -27,6 +27,8 @@ def main():
 #include <string>
 #include <algorithm>
 #include <cstdint>
+#include <limits>
+#include "GTXLabCamera.h"
 using uint = unsigned;
 using int2 = std::pair<int,int>;
 #define LOG_INFO(...) ((void)0)
@@ -53,9 +55,12 @@ struct State {
 struct Tracking {
     uint64_t _lastSubmittedInput=0;
     uint _sequentialInputs=0;
+    GTXLabCamera::Direction _submittedForward{};
     enum class FrameTimeSource {Auto,Zero};
     bool frame(uint64_t willDispatchFrame, double _presentIntervalMs=65, bool ok=true,
-               bool temporalGuard=true, bool zero=false, bool reset=false) {
+               bool temporalGuard=true, bool zero=false, bool reset=false,
+               GTXLabCamera::Direction cameraDirection={}) {
+        const bool haveBasis=temporalGuard && cameraDirection.Unit();
         State &inputState=State::Instance();
         auto timingSource=zero ? FrameTimeSource::Zero : FrameTimeSource::Auto;
         constexpr float longFrameGapMs=250;
@@ -93,6 +98,25 @@ int main(){
     assert(t.frame(6,50,true,true,false,true));
     Config::Instance()->FGSkipReset.value=true;assert(!t.frame(7,800));Config::Instance()->FGSkipReset.value=false;
     tick=2500;assert(!reconstruct(0));assert(!reconstruct(501));assert(reconstruct(500));assert(reconstruct(2499,true));
+    // V0.8H camera cut, finite projection and live multiplier state.
+    GTXLabCamera::Direction forward{0,0,1}, turn{1,0,0};
+    assert(GTXLabCamera::Basis({1,0,0},{0,1,0},forward));
+    assert(!GTXLabCamera::Basis({1,0,0},{1,0,0},forward));
+    t={};
+    for(uint i=1;i<=12;++i) assert(!t.frame(i,50,true,true,false,false,forward));
+    assert(t.frame(13,50,true,true,false,false,turn));
+    assert(!t.frame(14,50,true,true,false,false,turn));
+    GTXLabCamera::Projection p{};
+    const float inf=std::numeric_limits<float>::infinity();
+    assert(GTXLabCamera::Infinite(0.1f,inf,p) && p.scale==1.f && p.offset==-0.1f);
+    assert(GTXLabCamera::Infinite(inf,0.1f,p) && p.scale==0.f && p.offset==0.1f);
+    assert(!GTXLabCamera::Infinite(0.1f,100.f,p));
+    GTXLabCamera::Switch sw{};
+    assert(sw.Update(true,true,true) && sw.reduced);
+    assert(!sw.Update(true,true,true) && sw.reduced);
+    assert(!sw.Update(true,false,true));
+    assert(sw.Update(true,true,true) && !sw.reduced);
+    assert(!sw.Update(false,true,true) && !sw.reduced);
     State::Instance().gameName="Other";assert(!t.frame(8,800));assert(!reconstruct(500));
 }
 """
@@ -101,9 +125,9 @@ int main(){
         path.write_text(source, encoding='utf-8')
         exe = path.with_suffix('.exe')
         subprocess.run([os.getenv('CXX', 'c++'), '-std=c++17', '-Wall', '-Wextra', '-Werror',
-                        str(path), '-o', str(exe)], check=True)
+                        '-I', str(ROOT / 'framegen/xefg'), str(path), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-    print('GTXLab halo, motion mapping, temporal continuity and idle guards passed.')
+    print('GTXLab halo, motion mapping, temporal continuity, idle, camera and multiplier guards passed.')
 
 
 if __name__ == '__main__':
