@@ -55,6 +55,7 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     uint64_t _recoveryEpoch = 0;
     ULONGLONG _recoveryStartedMs = 0, _recoveryReadyMs = 0, _recoveryAttemptMs = 0;
     ULONGLONG _recoveryMemoryMs = 0;
+    ULONGLONG _recoveryHoldMs = 0; // unarmed, bounded protection against learning a transient stall
     UINT64 _recoveryOverBytes = 0;
     double _recoveryBaselineMs = 0.0, _recoveryBeforeMs = 0.0;
     unsigned _recoverySlowWindows = 0;

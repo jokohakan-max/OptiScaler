@@ -114,19 +114,24 @@ static void ReleaseReady(bool present)
 
         const auto now = std::chrono::steady_clock::now();
 
-        std::erase_if(entries,
-                      [&](Entry& entry)
-                      {
-                          const auto age = now - entry.time;
-                          const bool presentsPassed = presentCounter - entry.present >= MinPresents && age >= MinAge;
-
-                          // Presents are only counted when the swapchain is hooked
-                          if (!presentsPassed && age < FallbackAge)
-                              return false;
-
-                          ready.push_back(std::move(entry.destroy));
-                          return true;
-                      });
+        // Enqueue stamps both clocks under this mutex. Owner removals
+        // preserve order, so nothing behind an ineligible entry is ready.
+        // Avoid rescanning the entire backlog on every generated present.
+        auto firstPending = entries.begin();
+        for (; firstPending != entries.end(); ++firstPending)
+        {
+            const auto age = now - firstPending->time;
+            const bool presentsPassed = presentCounter - firstPending->present >= MinPresents && age >= MinAge;
+            if (!presentsPassed && age < FallbackAge)
+                break;
+        }
+        if (firstPending != entries.begin())
+        {
+            ready.reserve(static_cast<size_t>(firstPending - entries.begin()));
+            for (auto it = entries.begin(); it != firstPending; ++it)
+                ready.push_back(std::move(it->destroy));
+            entries.erase(entries.begin(), firstPending);
+        }
 
         releasedSinceReport += ready.size();
         if (now - lastReport >= std::chrono::seconds(5))

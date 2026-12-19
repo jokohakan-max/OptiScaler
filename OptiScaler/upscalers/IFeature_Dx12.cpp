@@ -546,88 +546,88 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     }
 
     _actualSharpness.reset();
-    if (useRcas)
+    // Keep both large closures alive until the last post-pass. Storing a
+    // reference_wrapper in each std::function avoids heap allocation every
+    // frame, including the FFX -> OptiSharpen path. No callbacks escape.
+    const auto setupRcas = [&](ID3D12Resource* nextOutput) -> ID3D12Resource*
     {
-        addPass(
-            { // Setup
-              [&](ID3D12Resource* nextOutput) -> ID3D12Resource*
-              {
-                  // Same checks as Dispatch, a skipped pass must not take over the output
-                  if (paramMotion && paramOutput &&
-                      RCAS->CreateBufferResource(Device, nextOutput, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) &&
-                      RCAS->CanRender())
-                  {
-                      // Disable any built-in sharpness shaders
-                      InParameters->Set(NVSDK_NGX_Parameter_Sharpness, 0.0f);
-                      _actualSharpness = _sharpness;
-                      _sharpness = 0.0f;
+        // Same checks as Dispatch, a skipped pass must not take over the output
+        if (paramMotion && paramOutput &&
+            RCAS->CreateBufferResource(Device, nextOutput, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) &&
+            RCAS->CanRender())
+        {
+            // Disable any built-in sharpness shaders
+            InParameters->Set(NVSDK_NGX_Parameter_Sharpness, 0.0f);
+            _actualSharpness = _sharpness;
+            _sharpness = 0.0f;
 
-                      RCAS->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                      return RCAS->Buffer();
-                  }
-                  return nullptr;
-              },
+            RCAS->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            return RCAS->Buffer();
+        }
+        return nullptr;
+    };
 
-              // Dispatch
-              [&](ID3D12Resource* input, ID3D12Resource* output) -> bool
-              {
-                  if (!RCAS->CanRender() || !paramMotion || !paramOutput)
-                      return true;
+    const auto dispatchRcas = [&](ID3D12Resource* input, ID3D12Resource* output) -> bool
+    {
+        if (!RCAS->CanRender() || !paramMotion || !paramOutput)
+            return true;
 
-                  RCAS->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        RCAS->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-                  RcasConstants rcasConstants {};
+        RcasConstants rcasConstants {};
 
-                  rcasConstants.Sharpness = _actualSharpness.value_or(_sharpness);
-                  rcasConstants.DepthIsLinear = DepthLinear();
-                  rcasConstants.DepthIsReversed = DepthInverted();
-                  rcasConstants.IsHdr = IsHdr();
+        rcasConstants.Sharpness = _actualSharpness.value_or(_sharpness);
+        rcasConstants.DepthIsLinear = DepthLinear();
+        rcasConstants.DepthIsReversed = DepthInverted();
+        rcasConstants.IsHdr = IsHdr();
 
-                  // Restore value
-                  _sharpness = _actualSharpness.value_or(_sharpness);
-                  _actualSharpness.reset();
+        // Restore value
+        _sharpness = _actualSharpness.value_or(_sharpness);
+        _actualSharpness.reset();
 
-                  InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_X, &rcasConstants.MvScaleX);
-                  InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &rcasConstants.MvScaleY);
+        InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_X, &rcasConstants.MvScaleX);
+        InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &rcasConstants.MvScaleY);
 
-                  // GTXLab: only depth-aware sharpening consumes camera planes and depth.
-                  const auto shader = Config::Instance()->SharpnessShader.value_or_default();
-                  const bool needsDepth =
-                      shader == SharpenShader::DepthAwareDAS || shader == SharpenShader::DepthAware;
-                  if (needsDepth)
-                  {
-                      float nearPlane = 0.0f;
-                      float farPlane = 0.0f;
-                      if (InParameters->Get("DLSSG.CameraNear", &nearPlane) == NVSDK_NGX_Result_Success &&
-                          InParameters->Get("DLSSG.CameraFar", &farPlane) == NVSDK_NGX_Result_Success)
-                      {
-                          rcasConstants.CameraNear = nearPlane;
-                          rcasConstants.CameraFar = farPlane;
-                      }
-                      else
-                      {
-                          rcasConstants.CameraNear = Config::Instance()->FsrCameraNear.value_or_default();
-                          rcasConstants.CameraFar = Config::Instance()->FsrCameraFar.value_or_default();
-                      }
-                  }
+        // GTXLab: only depth-aware sharpening consumes camera planes and depth.
+        const auto shader = Config::Instance()->SharpnessShader.value_or_default();
+        const bool needsDepth =
+            shader == SharpenShader::DepthAwareDAS || shader == SharpenShader::DepthAware;
+        if (needsDepth)
+        {
+            float nearPlane = 0.0f;
+            float farPlane = 0.0f;
+            if (InParameters->Get("DLSSG.CameraNear", &nearPlane) == NVSDK_NGX_Result_Success &&
+                InParameters->Get("DLSSG.CameraFar", &farPlane) == NVSDK_NGX_Result_Success)
+            {
+                rcasConstants.CameraNear = nearPlane;
+                rcasConstants.CameraFar = farPlane;
+            }
+            else
+            {
+                rcasConstants.CameraNear = Config::Instance()->FsrCameraNear.value_or_default();
+                rcasConstants.CameraFar = Config::Instance()->FsrCameraFar.value_or_default();
+            }
+        }
 
-                  // RCAS works on the view at (0, 0), reuse the backend's copies or crop for native subrect backends
-                  auto viewInput = [&](SubrectSlot slot, ID3D12Resource* resource)
-                  {
-                      auto copied = _subrectCopied[(size_t) slot];
-                      return copied != nullptr ? copied : SubrectInput(InCommandList, resource, slot);
-                  };
+        // RCAS works on the view at (0, 0), reuse the backend's copies or crop for native subrect backends
+        auto viewInput = [&](SubrectSlot slot, ID3D12Resource* resource)
+        {
+            auto copied = _subrectCopied[(size_t) slot];
+            return copied != nullptr ? copied : SubrectInput(InCommandList, resource, slot);
+        };
 
-                  auto depth = needsDepth ? viewInput(SubrectSlot::Depth, paramDepth) : nullptr;
-                  if (!RCAS->Dispatch(InCommandList, input, viewInput(SubrectSlot::MV, paramMotion), rcasConstants,
-                                      output, depth, !pairedTiming))
-                  {
-                      Config::Instance()->RcasEnabled.set_volatile_value(false);
-                      return false;
-                  }
-                  return true;
-              } });
-    }
+        auto depth = needsDepth ? viewInput(SubrectSlot::Depth, paramDepth) : nullptr;
+        if (!RCAS->Dispatch(InCommandList, input, viewInput(SubrectSlot::MV, paramMotion), rcasConstants,
+                            output, depth, !pairedTiming))
+        {
+            Config::Instance()->RcasEnabled.set_volatile_value(false);
+            return false;
+        }
+        return true;
+    };
+
+    if (useRcas)
+        addPass({ std::cref(setupRcas), std::cref(dispatchRcas) });
 
     // Create on demand if the user enables the magnifier after initialization.
     if (Magnifier == nullptr && Config::Instance()->MagnifierEnabled.value_or_default())

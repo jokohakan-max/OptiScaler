@@ -19,6 +19,7 @@
 
 #include <d3d11.h>
 #include <d3d12.h>
+#include <wrl/client.h>
 #include <misc/IdentifyGpu.h>
 #include <low_latency/input/input_common.h>
 #include <inputs/FG/XeFG_Inputs_Dx12.h>
@@ -401,6 +402,7 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     ID3D12CommandQueue* cq = nullptr;
 
     bool isD3D11 = false;
+    Microsoft::WRL::ComPtr<ID3D12CommandQueue> queriedQueue;
 
     // try to obtain directx objects and find the path
     if (pDevice->QueryInterface(IID_PPV_ARGS(&device)) == S_OK)
@@ -421,7 +423,9 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     }
     else if (pDevice->QueryInterface(IID_PPV_ARGS(&cq)) == S_OK)
     {
-        cq->Release();
+        // Keep the queried interface (not its unwrapped alias) alive for
+        // both latency markers. No second query on each generated present.
+        queriedQueue.Attach(cq);
 
         if (!_dx12Device)
             LOG_DEBUG("D3D12CommandQueue captured");
@@ -578,8 +582,12 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
             // For the Reflex output (and AntiLag 2 with XeFG), the generated and real frames' presents as DLSSG
             // reports them
-            if (fgIsActive && pDevice != nullptr && pDevice->QueryInterface(IID_PPV_ARGS(&fgPresentQueue)) == S_OK)
+            if (fgIsActive && !queriedQueue && pDevice != nullptr)
+                pDevice->QueryInterface(IID_PPV_ARGS(queriedQueue.GetAddressOf()));
+
+            if (fgIsActive && queriedQueue)
             {
+                fgPresentQueue = queriedQueue.Get();
                 fgFrameMultiplier = fg->GetInterpolatedFrameCount() + 1;
                 InputCommon::fg_output_present(fgPresentQueue, false, fgFrameMultiplier);
             }
@@ -610,7 +618,7 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     if (fgPresentQueue != nullptr)
     {
         InputCommon::fg_output_present(fgPresentQueue, true, fgFrameMultiplier);
-        fgPresentQueue->Release();
+        // queriedQueue holds the reference through the end marker.
     }
 
     // DXGI_STATUS_OCCLUDED etc. are not errors

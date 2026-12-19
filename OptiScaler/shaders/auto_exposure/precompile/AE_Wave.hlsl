@@ -33,17 +33,24 @@ float BoundedLuma(uint2 pos)
     float4 color = Color.Load(int3(pos, 0));
     if (PassIndex >= 2)
     {
-        // R11G11B10 is unsigned with implicit alpha 1. Its finite encodings
-        // fit exactly in both storage formats. Test NaN using the bit pattern
-        // so the test also survives a fast-math shader build.
-        [unroll]
-        for (uint i = 0; i < 3; ++i)
-            color[i] = asuint(color[i]) > 0x7F800000u ? 0.0f : min(color[i], Fp16Max);
+        // The fused path only accepts unsigned R11G11B10. Every finite texel
+        // fits both RGB destinations exactly. Execute the sanitization and
+        // packed range clamps only when at least one channel is Inf or NaN.
+        // Compare integer bit patterns so DXC fast math cannot elide the test.
+        float3 stored = color.rgb;
+        const uint3 bits = asuint(color.rgb);
+        [branch]
+        if (max(bits.r, max(bits.g, bits.b)) >= 0x7F800000u)
+        {
+            [unroll]
+            for (uint i = 0; i < 3; ++i)
+                color[i] = bits[i] > 0x7F800000u ? 0.0f : min(color[i], Fp16Max);
 
-        // Map +Inf to the largest finite value in each destination channel.
-        // Keep the original FP16-sanitized value for the exposure calculation.
-        const float3 rgbMax = float3(65024.0f, 65024.0f, 64512.0f);
-        ClampedColor[pos] = float4(PassIndex == 3 ? min(color.rgb, rgbMax) : color.rgb, 1.0f);
+            // Preserve the FP16-clamped value for exposure even in packed mode.
+            const float3 rgbMax = float3(65024.0f, 65024.0f, 64512.0f);
+            stored = PassIndex == 3 ? min(color.rgb, rgbMax) : color.rgb;
+        }
+        ClampedColor[pos] = float4(stored, 1.0f);
     }
     // Exposure is applied after FSR removes pre-exposure, so it has to be measured without it too
     const float3 rgb = max(0.0f, color.rgb) / PreExposure;

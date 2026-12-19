@@ -315,11 +315,24 @@ static inline bool ShouldRecord(ID3D12GraphicsCommandList* commandList)
 
 static CommandListState* GetCmdListState(ID3D12GraphicsCommandList* commandList, bool create)
 {
+    // The registry is append-only. Its unique_ptr targets never move, even
+    // when the map grows. Close/Reset clear the same object in place. Cache
+    // positive hits only, so a first write on another thread is still seen.
+    // Invalidate this cache if registry eviction is ever introduced.
+    static thread_local ID3D12GraphicsCommandList* lastList = nullptr;
+    static thread_local CommandListState* lastState = nullptr;
+    if (lastState != nullptr && lastList == commandList)
+        return lastState;
+
     {
         std::shared_lock<std::shared_mutex> lock(s_cmdListStatesMutex);
         auto it = s_cmdListStates.find(commandList);
         if (it != s_cmdListStates.end())
-            return it->second.get();
+        {
+            lastList = commandList;
+            lastState = it->second.get();
+            return lastState;
+        }
     }
 
     if (!create)
@@ -330,7 +343,9 @@ static CommandListState* GetCmdListState(ID3D12GraphicsCommandList* commandList,
     if (!entry)
         entry = std::make_unique<CommandListState>();
 
-    return entry.get();
+    lastList = commandList;
+    lastState = entry.get();
+    return lastState;
 }
 
 static std::shared_ptr<const RootSigLayout> GetRootSigLayout(ID3D12RootSignature* rootSignature)

@@ -502,18 +502,24 @@ bool InputCommon::update_low_latency_tech(IUnknown* pDevice, API api, std::optio
     if (forced.has_value() && !mode.has_value() && for_api(*forced, api) != *forced)
         return true;
 
-    if (desiredMode == LowLatencyMode::None)
-        desiredMode = Config::Instance()->LowLatencyOutput.value_or_default();
-
-    // An output the GPU can't run is Auto
-    if (desiredMode == LowLatencyMode::Auto || desiredMode == LowLatencyMode::None ||
-        output_unavailable(desiredMode, api) != nullptr)
-    {
-        desiredMode = default_output(api);
-    }
-
+    // A forced XeFG output already passed xefg_output's availability
+    // checks. Skip the adapter and translation probes whose result would
+    // be discarded on every latency marker and sleep call.
     if (forced.has_value())
+    {
         desiredMode = *forced;
+    }
+    else
+    {
+        if (desiredMode == LowLatencyMode::None)
+            desiredMode = Config::Instance()->LowLatencyOutput.value_or_default();
+
+        if (desiredMode == LowLatencyMode::Auto || desiredMode == LowLatencyMode::None ||
+            output_unavailable(desiredMode, api) != nullptr)
+        {
+            desiredMode = default_output(api);
+        }
+    }
 
     desiredMode = for_api(desiredMode, api);
 
