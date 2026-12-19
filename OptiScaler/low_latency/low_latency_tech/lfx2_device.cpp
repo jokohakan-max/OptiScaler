@@ -409,14 +409,36 @@ void Lfx2Device::dx12_execute(ID3D12CommandQueue* queue, UINT count, ID3D12Comma
 {
     std::scoped_lock guard(lock);
 
+    // Another hook submits from inside this submission, the timestamp lists are still in use
+    if (dx12_submitting)
+    {
+        o_ExecuteCommandLists(queue, count, lists);
+        return;
+    }
+
     if (uses_implicit_frames())
         dx12_begin_implicit_frame_locked(false);
 
     auto aux = dx12->before_submit(queue);
+    dx12_submitting = true;
 
     if (aux.execute_before == nullptr && aux.execute_after == nullptr)
     {
         o_ExecuteCommandLists(queue, count, lists);
+    }
+    else if (count <= 16)
+    {
+        // GTXLab: the common small submission needs no heap allocation. Keep
+        // the exact same command order and retain the existing large fallback.
+        ID3D12CommandList* all[18];
+        UINT size = 0;
+        if (aux.execute_before)
+            all[size++] = aux.execute_before;
+        for (UINT i = 0; i < count; ++i)
+            all[size++] = lists[i];
+        if (aux.execute_after)
+            all[size++] = aux.execute_after;
+        o_ExecuteCommandLists(queue, size, all);
     }
     else
     {
@@ -433,6 +455,8 @@ void Lfx2Device::dx12_execute(ID3D12CommandQueue* queue, UINT count, ID3D12Comma
 
         o_ExecuteCommandLists(queue, (UINT) all.size(), all.data());
     }
+
+    dx12_submitting = false;
 
     if (aux.execute_before)
         aux.execute_before->Release();
