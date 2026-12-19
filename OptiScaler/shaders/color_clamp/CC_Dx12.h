@@ -18,6 +18,8 @@ class ColorClamp_Dx12 : public Shader_Dx12
     FrameDescriptorHeap _frameHeaps[CC_NUM_OF_HEAPS];
 
     ID3D12Resource* _buffer = nullptr;
+    D3D12_RESOURCE_DESC _bufferDesc {};
+    bool _standaloneAttempted = false;
     // The AE descriptor ring may outlive this object or a specific allocation.
     friend class AE_Dx12;
     inline static std::atomic<uint64_t> _nextViewId { 1 };
@@ -38,12 +40,14 @@ class ColorClamp_Dx12 : public Shader_Dx12
     bool Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource, bool MeasureGpuTime = true);
 
     ID3D12Resource* Buffer() { return _buffer; }
+    const D3D12_RESOURCE_DESC& BufferDesc() const { return _bufferDesc; }
+    bool EnsureStandalone();
     bool CanRender() const { return _init && _buffer != nullptr; }
 
     // Only float formats can hold Inf or NaN
     static bool NeedsClamp(DXGI_FORMAT InFormat);
 
-    ColorClamp_Dx12(std::string InName, ID3D12Device* InDevice);
+    ColorClamp_Dx12(std::string InName, ID3D12Device* InDevice, bool deferStandalone = false);
 
     ~ColorClamp_Dx12();
 };

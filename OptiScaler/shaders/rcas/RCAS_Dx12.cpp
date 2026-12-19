@@ -257,6 +257,17 @@ bool RCAS_Dx12::CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InS
 {
     auto resourceFlags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 
+    // Match Shader_Dx12::CreateBufferResource's exact three-field reuse
+    // rule. Only the private destination has a known lifetime. Always
+    // query the external source again, even at an identical COM address.
+    if (_buffer && InDevice && InSource)
+    {
+        const auto source = InSource->GetDesc();
+        if (source.Width == _bufferDesc.Width && source.Height == _bufferDesc.Height &&
+            source.Format == _bufferDesc.Format)
+            return true;
+    }
+
     auto oldBuffer = _buffer;
     auto result = Shader_Dx12::CreateBufferResource(InDevice, InSource, InState, &_buffer, resourceFlags);
 
@@ -265,6 +276,7 @@ bool RCAS_Dx12::CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InS
 
     if (result && _buffer != oldBuffer)
     {
+        _bufferDesc = _buffer->GetDesc();
         _buffer->SetName(L"RCAS_DA_Buffer");
         PrioritizeScratch(_buffer);
         _bufferState = InState;
@@ -279,6 +291,7 @@ void RCAS_Dx12::RetireIdleBuffer()
 {
     _inputViewReady.fill(false);
     DeferredRelease::Release(_buffer);
+    _bufferDesc = {};
     _bufferState = D3D12_RESOURCE_STATE_COMMON;
 }
 

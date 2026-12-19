@@ -803,11 +803,8 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     if (!interior)
         samplePos = ClampCoord(p);
     float4 source = Source.Load(int3(samplePos, 0));
-    // Start the independent motion lookup before filling the halo. Only valid pixels
-    // use intensity, and the whole group still participates in the shared tile.
-    float intensity = ComputeAdaptiveSharpness(samplePos);
-    const float centreLuma = TileLuma(source.rgb);
-    s_luma[GTid.y + BORDER][GTid.x + BORDER] = centreLuma;
+    // Issue the independent halo fetch before any lane consumes its centre
+    // colour. Keep the centre texel for both shared luminance and final RGB.
 
     // The first 64 threads of a 20x20 tile fill two 16-wide rows on
     // each edge. The side strips own all corners. Both strip widths
@@ -835,11 +832,15 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
         s_luma[local.y][local.x] = TileLuma(Source.Load(int3(haloPos, 0)).rgb);
     }
 
+    const float centreLuma = TileLuma(source.rgb);
+    s_luma[GTid.y + BORDER][GTid.x + BORDER] = centreLuma;
     GroupMemoryBarrierWithGroupSync();
 
     // All lanes reach the barrier before out-of-bounds lanes return.
     if (p.x >= DisplayWidth || p.y >= DisplayHeight)
         return;
+    // Partial groups no longer read motion for out-of-bounds lanes.
+    float intensity = ComputeAdaptiveSharpness(p);
     float3 c = source.rgb;
 
     // Nothing to add, the debug views still need the network so they skip this
@@ -951,12 +952,8 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
 #endif
 
 #if OPTI_FULL
-    // Outer taps must still be valid on the original full path.
-    if (!finite)
-    {
-        WritePassthrough(p, c, source.a, intensity);
-        return;
-    }
+    // Merge the invalid outer tap and flat exits. An invalid tap is the
+    // finite sentinel -1, so the guarded reciprocal below remains defined.
 
     if (fullBounds)
     {
@@ -980,7 +977,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     bool flat = (mx - mn) * inv < kFlatT;
 
     [branch]
-    if (flat && ViewMode == 0)
+    if (!finite || (flat && ViewMode == 0))
     {
         WritePassthrough(p, c, source.a, intensity);
         return;

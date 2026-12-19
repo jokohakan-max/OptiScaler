@@ -17,6 +17,7 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
     void BindInputView(ID3D12Resource* input, FrameDescriptorHeap& heap);
 
     ID3D12Resource* _buffer = nullptr;
+    D3D12_RESOURCE_DESC _bufferDesc {};
     D3D12_RESOURCE_STATES _bufferState = D3D12_RESOURCE_STATE_COMMON;
 
     ID3D12PipelineState* _pipelineStateDA = nullptr;

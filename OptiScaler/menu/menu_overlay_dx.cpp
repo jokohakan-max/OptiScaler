@@ -40,6 +40,8 @@ static ID3D12CommandAllocator* g_commandAllocators[NUM_BACK_BUFFERS] = {};
 static ID3D12Resource* g_mainRenderTargetResource[NUM_BACK_BUFFERS] = {};
 static D3D12_CPU_DESCRIPTOR_HANDLE g_mainRenderTargetDescriptor[NUM_BACK_BUFFERS] = {};
 static std::unique_ptr<MenuBlur_Dx12> g_menuBlur;
+static UINT64 g_lastBlurFence = 0;
+static ULONGLONG g_lastBlurTick = 0;
 
 // Tracks GPU completion of menu command lists so an allocator is never reset while still executing
 static ID3D12Fence* g_menuFence = nullptr;
@@ -204,6 +206,7 @@ static void CleanupRenderTargetDx12(bool clearQueue)
         // Uses a descriptor from the ImGui heap, needs to go before it
         MenuCommon::SetBackgroundBlur(ImTextureID_Invalid);
         g_menuBlur.reset();
+        g_lastBlurFence = g_lastBlurTick = 0;
 
         if (MenuOverlayBase::IsInited() && g_pd3dDeviceParam != nullptr && g_pd3dSrvDescHeap != nullptr &&
             IsRendererBackend("imgui_impl_dx12"))
@@ -605,7 +608,25 @@ static void RenderImGui_DX12(IDXGISwapChain* pSwapChainPlain)
 
             // Blur textures are only created once the menu is opened, menu decides if they are used
             bool blurReady = false;
-            if (g_menuBlur || MenuOverlayBase::IsVisible())
+            // The FPS counter never samples the menu background. Keep a warm
+            // cache for short closes, then retire only the two private textures.
+            // Signal loss disables reclamation until swapchain cleanup.
+            const bool visible = MenuOverlayBase::IsVisible();
+            if (visible)
+                g_lastBlurTick = GetTickCount64();
+            if (g_menuBlur && !visible && g_lastBlurTick && g_menuFence &&
+                g_lastBlurFence != UINT64_MAX && GetTickCount64() - g_lastBlurTick >= 15000)
+            {
+                const UINT64 done = g_menuFence->GetCompletedValue();
+                if (done != UINT64_MAX && done >= g_lastBlurFence)
+                {
+                    MenuCommon::SetBackgroundBlur(ImTextureID_Invalid);
+                    g_menuBlur->RetireCompletedTextures();
+                    g_lastBlurTick = 0;
+                    LOG_INFO("GTXLab idle menu blur retired");
+                }
+            }
+            if (visible || (g_menuBlur && g_lastBlurTick))
             {
                 if (!g_menuBlur)
                     g_menuBlur = std::make_unique<MenuBlur_Dx12>("MenuBlur", device, &g_pd3dSrvDescHeapAlloc);
@@ -634,7 +655,8 @@ static void RenderImGui_DX12(IDXGISwapChain* pSwapChainPlain)
                     if (g_menuFence->SetEventOnCompletion(waitValue, g_menuFenceEvent) == S_OK)
                         waitResult = WaitForSingleObject(g_menuFenceEvent, 2000);
 
-                    if (waitResult != WAIT_OBJECT_0)
+                    // An earlier timeout can leave this event signalled.
+                    if (waitResult != WAIT_OBJECT_0 || g_menuFence->GetCompletedValue() < waitValue)
                     {
                         LOG_ERROR("Menu fence wait failed: {:X}", waitResult);
                         pSwapChain->Release();
@@ -706,9 +728,19 @@ static void RenderImGui_DX12(IDXGISwapChain* pSwapChainPlain)
                     result = ((ID3D12CommandQueue*) currentSCCommandQueue)->Signal(g_menuFence, ++g_menuFenceValue);
 
                     if (result == S_OK)
+                    {
                         g_allocatorFenceValues[g_menuSlot] = g_menuFenceValue;
+                        if (blurMenu && g_lastBlurFence != UINT64_MAX)
+                        {
+                            g_lastBlurFence = g_menuFenceValue;
+                            g_lastBlurTick = GetTickCount64();
+                        }
+                    }
                     else
+                    {
+                        g_lastBlurFence = UINT64_MAX;
                         LOG_ERROR("Menu fence Signal: {:X}", (unsigned long) result);
+                    }
                 }
 
                 // The submitted list still uses this allocator, never reset it on the next draw
@@ -752,7 +784,8 @@ void MenuOverlayDx::CleanupRenderTarget(bool clearQueue, HWND hWnd)
 
 void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags,
                             const DXGI_PRESENT_PARAMETERS* pPresentParameters, IUnknown* pDevice, HWND hWnd, bool isUWP,
-                            ID3D12CommandQueue* knownQueue)
+                            ID3D12CommandQueue* knownQueue, ID3D12CommandQueue* resolvedQueue,
+                            ID3D12Device* resolvedDevice)
 {
     if (!Config::Instance()->OverlayMenu.value_or_default())
     {
@@ -795,10 +828,19 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
             LOG_DEBUG("D3D12CommandQueue captured");
 
         // pDevice isn't always the queue interface (seen on Optimus), only the queried pointer is
-        if (!CheckForRealObject(__FUNCTION__, cq, &currentSCCommandQueue))
+        if (knownQueue && resolvedQueue)
+            currentSCCommandQueue = resolvedQueue;
+        else if (!CheckForRealObject(__FUNCTION__, cq, &currentSCCommandQueue))
             currentSCCommandQueue = cq;
 
-        if (((ID3D12CommandQueue*) currentSCCommandQueue)->GetDevice(IID_PPV_ARGS(&device12)) == S_OK)
+        // Only borrow the pair resolved in the same LocalPresent call. The
+        // caller holds both COM references until this function returns.
+        if (knownQueue && resolvedQueue && resolvedDevice)
+        {
+            device12 = resolvedDevice;
+            _dx12Device = true;
+        }
+        else if (((ID3D12CommandQueue*) currentSCCommandQueue)->GetDevice(IID_PPV_ARGS(&device12)) == S_OK)
         {
             if (!_dx12Device)
                 LOG_DEBUG("D3D12Device captured");
@@ -880,7 +922,7 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     if (device != nullptr)
         device->Release();
 
-    if (device12 != nullptr)
+    if (device12 != nullptr && !(knownQueue && resolvedQueue && resolvedDevice))
         device12->Release();
 }
 

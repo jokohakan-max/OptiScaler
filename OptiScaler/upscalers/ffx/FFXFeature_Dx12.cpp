@@ -749,12 +749,6 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
         return InColor;
 
     _lastColorClampUseMs = GetTickCount64();
-    if (_colorClamp == nullptr)
-        _colorClamp = std::make_unique<ColorClamp_Dx12>("ColorClamp", Device);
-
-    if (!_colorClamp->IsInit())
-        return InColor;
-
     const auto& cfg = *Config::Instance();
     // Only fixed, origin-aligned render regions with our own exposure pass are eligible.
     // Preserve the input's actual pixel values, format conversion, renderSize and upscaleSize.
@@ -783,6 +777,11 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
                       sourceDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && sourceDesc.DepthOrArraySize == 1 &&
                       sourceDesc.MipLevels == 1 && sourceDesc.SampleDesc.Count == 1 &&
                       sourceDesc.Width == renderWidth && sourceDesc.Height == renderHeight;
+    if (!_colorClamp)
+        _colorClamp = std::make_unique<ColorClamp_Dx12>("ColorClamp", Device, fuse);
+    if (!fuse && !_colorClamp->EnsureStandalone())
+        return InColor;
+
     bool packed = fuse && cfg.GTXLabPackedColorClamp.value_or_default();
     if (packed && !_packedClampSupported.has_value())
     {
@@ -815,9 +814,9 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
     {
         // The fused path already read the source. Use the same match as
         // Shader_Dx12::CreateBufferResource, only for the live owned buffer.
-        if (auto* buffer = _colorClamp->Buffer())
+        if (_colorClamp->Buffer())
         {
-            destDesc = buffer->GetDesc();
+            destDesc = _colorClamp->BufferDesc();
             reusePacked = destDesc.Width == sourceDesc.Width && destDesc.Height == sourceDesc.Height &&
                           destDesc.Format == DXGI_FORMAT_R11G11B10_FLOAT;
         }
@@ -834,7 +833,7 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
         return InColor;
 
     if (!reusePacked)
-        destDesc = _colorClamp->Buffer()->GetDesc();
+        destDesc = _colorClamp->BufferDesc();
     if (_lastClampSourceWidth != sourceDesc.Width || _lastClampSourceHeight != sourceDesc.Height ||
         _lastClampWidth != destDesc.Width || _lastClampHeight != destDesc.Height ||
         _packedClampUsed != _packedClampPrevious)

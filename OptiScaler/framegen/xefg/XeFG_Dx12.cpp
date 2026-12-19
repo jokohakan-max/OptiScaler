@@ -1469,28 +1469,30 @@ bool XeFG_Dx12::Dispatch()
         return false;
     }
 
+    // Modern XeFG has no use for the old HUD-presence workaround.
+    // Keep the initial record, but avoid rescanning every modern dispatch.
     if (!_haveHudless.has_value())
     {
         _haveHudless = IsUsingHudless(fIndex);
     }
     else
     {
-        auto usingHudless = IsUsingHudless(fIndex);
         static auto version = Version();
-
-        // SDK version 2.1.1 fixed this
-        // https://github.com/intel/xess/issues/48
-        if (version < feature_version { 1, 2, 2 } && _haveHudless.value() != usingHudless)
+        if (version < feature_version { 1, 2, 2 })
         {
-            LOG_INFO("Hudless state changed {} -> {}, skipping rendering for 10 frames", _haveHudless.value(),
-                     usingHudless);
+            const bool usingHudless = IsUsingHudless(fIndex);
+            if (_haveHudless.value() != usingHudless)
+            {
+                LOG_INFO("Hudless state changed {} -> {}, skipping rendering for 10 frames", _haveHudless.value(),
+                         usingHudless);
 
-            _haveHudless = usingHudless;
-            state.fgChanged = true;
-            UpdateTarget();
-            Deactivate();
+                _haveHudless = usingHudless;
+                state.fgChanged = true;
+                UpdateTarget();
+                Deactivate();
 
-            return false;
+                return false;
+            }
         }
     }
 

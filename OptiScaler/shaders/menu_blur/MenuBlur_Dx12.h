@@ -45,6 +45,9 @@ class MenuBlur_Dx12 : public Shader_Dx12, public MenuBlur_Common
     static DXGI_FORMAT BackBufferSrvFormat(DXGI_FORMAT InFormat);
 
   public:
+    // Called only after completion of the last blur submission.
+    void RetireCompletedTextures() { ReleaseTextures(); }
+
     // Makes sure blur textures match the back buffer, false if the back buffer can't be blurred
     bool Prepare(ID3D12Resource* InBackBuffer);
 

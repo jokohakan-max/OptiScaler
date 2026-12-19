@@ -42,7 +42,7 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         const XeLL* owner = nullptr;
         uint64_t ticket = 0;
         uint32_t interval = 0;
-        bool repeated = false;
+        unsigned strikes = 0;
         std::chrono::steady_clock::time_point last {};
     };
     static thread_local RetryPace pace;
@@ -52,8 +52,8 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
                              forced_mode && frame_id != 0 && intervalUs == 0 && uncappedByOpti;
 
     // Reflex has no explicit sleep frame ID; our inferred ID can remain stale across transitions.
-    // Probe a rejected inferred ID after 100 ms. Only extend to 400 ms after
-    // a second rejection of the same capped ID. A new marker bypasses the delay.
+    // Probe a rejected inferred ID after 100 ms. On long loading intervals
+    // back off progressively, without altering waits on valid frame IDs.
     // Only suppress repeats of an SDK-rejected ID. For short game pacing intervals,
     // replace the rejected wait with a bounded software wait, never skip a successful SDK wait.
     const bool cappedGuard = Config::Instance()->GTXLabXeLLCappedInvalidRetryGuard.value_or_default() &&
@@ -71,7 +71,8 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
     const bool samePace = trackRetry && sameId && pace.owner == this && pace.ticket == invalidTicket &&
                           pace.interval == intervalUs;
     const auto age = sameId ? static_cast<uint32_t>(GetTickCount() - static_cast<uint32_t>(invalidTicket)) : 0u;
-    const bool suppressInvalidRetry = sameId && age < (samePace && pace.repeated ? 400u : 100u);
+    const unsigned backoff = !samePace || pace.strikes < 2 ? 100u : pace.strikes < 4 ? 400u : 800u;
+    const bool suppressInvalidRetry = sameId && age < backoff;
 
     if (suppressInvalidRetry)
     {
@@ -92,11 +93,16 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
                 if (age >= 100)
                     ++stats.extendedRetries;
             }
+            // A simulation marker or pacing change can race the retry.
+            // Never sleep on a ticket invalidated while computing its remainder.
+            if (waitUs && (_invalidInferredRetry.load(std::memory_order_relaxed) != invalidTicket ||
+                           last_minimum_interval_us.load(std::memory_order_relaxed) != intervalUs))
+                waitUs = 0;
             if (waitUs)
                 std::this_thread::sleep_for(std::chrono::microseconds(waitUs));
             if (retryPacing)
             {
-                pace = { this, invalidTicket, intervalUs, samePace && pace.repeated, std::chrono::steady_clock::now() };
+                pace = { this, invalidTicket, intervalUs, samePace ? pace.strikes : 0u, std::chrono::steady_clock::now() };
                 stats.retryRequestedUs += intervalUs;
                 stats.retryQueuedUs += waitUs;
             }
@@ -148,7 +154,10 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
                 const auto ticket = (static_cast<uint64_t>(frame_id) << 32) | GetTickCount();
                 _invalidInferredRetry.store(ticket, std::memory_order_relaxed);
                 if (trackRetry)
-                    pace = { this, ticket, intervalUs, samePace, std::chrono::steady_clock::now() };
+                {
+                    const unsigned strikes = samePace && pace.strikes < 4 ? pace.strikes + 1u : samePace ? 4u : 1u;
+                    pace = { this, ticket, intervalUs, strikes, std::chrono::steady_clock::now() };
+                }
             }
             _lastSuccessfulSleepFrame.store(UINT64_MAX, std::memory_order_relaxed);
             if (stats.failures == 0)

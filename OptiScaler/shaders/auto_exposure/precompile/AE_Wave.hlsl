@@ -28,6 +28,13 @@ static const float Fp16Max = 65504.0f;
 groupshared float WaveSums[64];
 groupshared uint WaveCount;
 
+float ExposureLuma(float3 color)
+{
+    const float3 rgb = max(0.0f, color) / PreExposure;
+    const float luma = min(dot(rgb, float3(0.2126f, 0.7152f, 0.0722f)), Fp16Max);
+    return max(Epsilon, luma);
+}
+
 float BoundedLuma(uint2 pos, float4 color)
 {
     if (PassIndex >= 2)
@@ -52,9 +59,7 @@ float BoundedLuma(uint2 pos, float4 color)
         ClampedColor[pos] = float4(stored, 1.0f);
     }
     // Exposure is applied after FSR removes pre-exposure, so it has to be measured without it too
-    const float3 rgb = max(0.0f, color.rgb) / PreExposure;
-    const float luma = min(dot(rgb, float3(0.2126f, 0.7152f, 0.0722f)), Fp16Max);
-    return max(Epsilon, luma);
+    return ExposureLuma(color.rgb);
 }
 
 float TileLogSum(uint2 pos)
@@ -75,6 +80,19 @@ float TileLogSum(uint2 pos)
         const float4 cb = Color.Load(int3(pb, 0));
         const float4 cc = Color.Load(int3(pc, 0));
         const float4 cd = Color.Load(int3(pd, 0));
+        // Four unsigned R11G11B10 pixels share one exceptional-value branch.
+        // Store every channel and use the same log product and luma order.
+        const uint3 peak = max(max(asuint(ca.rgb), asuint(cb.rgb)), max(asuint(cc.rgb), asuint(cd.rgb)));
+        [branch]
+        if (max(peak.x, max(peak.y, peak.z)) < 0x7F800000u)
+        {
+            ClampedColor[pos] = float4(ca.rgb, 1.0f);
+            ClampedColor[pb] = float4(cb.rgb, 1.0f);
+            ClampedColor[pc] = float4(cc.rgb, 1.0f);
+            ClampedColor[pd] = float4(cd.rgb, 1.0f);
+            return log((ExposureLuma(ca.rgb) * ExposureLuma(cb.rgb)) *
+                       (ExposureLuma(cc.rgb) * ExposureLuma(cd.rgb)));
+        }
         const float a = BoundedLuma(pos, ca);
         const float b = BoundedLuma(pb, cb);
         const float c = BoundedLuma(pc, cc);

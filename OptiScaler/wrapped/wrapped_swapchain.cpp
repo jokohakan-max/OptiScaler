@@ -403,6 +403,7 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
     bool isD3D11 = false;
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> queriedQueue;
+    Microsoft::WRL::ComPtr<ID3D12Device> presentDevice;
 
     // try to obtain directx objects and find the path
     if (pDevice->QueryInterface(IID_PPV_ARGS(&device)) == S_OK)
@@ -444,7 +445,8 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
         if (cq->GetDevice(IID_PPV_ARGS(&device12)) == S_OK)
         {
-            device12->Release();
+            // Share this query with the overlay for this present only.
+            presentDevice.Attach(device12);
 
             if (!_dx12Device)
                 LOG_DEBUG("D3D12Device captured");
@@ -574,7 +576,8 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
         // Draw overlay
         MenuOverlayDx::Present(pSwapChain, SyncInterval, Flags, pPresentParameters, pDevice, hWnd, isUWP,
-                               queriedQueue.Get());
+                               queriedQueue.Get(), cq, presentDevice.Get());
+        presentDevice.Reset();
 
         if (State::Instance().activeFgOutput == FGOutput::FSRFG || State::Instance().activeFgOutput == FGOutput::XeFG)
         {
