@@ -577,6 +577,8 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                     params.reset = true;
                     _packedClampPrevious = _packedClampUsed = false;
                 }
+                // The failed fused dispatch has not emitted its starting barriers.
+                _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 if (!_colorClamp->Dispatch(InCommandList, fusedClampSource, false))
                     return false;
             }
@@ -839,14 +841,14 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
         _lastClampHeight = destDesc.Height;
     }
 
-    _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-
+    // The fused path transitions its private destination in the AE barrier batch.
     if (fuse && destDesc.Width == renderWidth && destDesc.Height == renderHeight)
     {
         *fusedSource = InColor;
         return _colorClamp->Buffer();
     }
 
+    _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     if (_packedClampUsed)
     {
         // Never feed an unexpected layout to the standalone FP16 clamp.

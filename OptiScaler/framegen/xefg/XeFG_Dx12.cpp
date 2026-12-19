@@ -14,6 +14,8 @@
 
 #include <DirectXMath.h>
 #include <cmath>
+#include <filesystem>
+#include <Util.h>
 
 using namespace DirectX;
 
@@ -228,26 +230,11 @@ bool XeFG_Dx12::DestroySwapchainContext()
     return true;
 }
 
-xefg_swapchain_d3d12_resource_data_t XeFG_Dx12::GetResourceData(FG_ResourceType type, int index)
+// The only caller already holds the frame slot lock and has populated this entry.
+// Consume it synchronously without another unordered_map lookup or cached pointer.
+xefg_swapchain_d3d12_resource_data_t XeFG_Dx12::GetResourceData(FG_ResourceType type, Dx12Resource* fResource)
 {
-    if (index < 0)
-    {
-        index = GetIndex();
-        LOG_WARN("GetResourceData called with -1 index, using current index: {}", index);
-    }
-
     xefg_swapchain_d3d12_resource_data_t resourceParam = {};
-
-    auto& resources = _frameResources[index];
-    const auto resourceIt = resources.find(type);
-    if (resourceIt == resources.end())
-    {
-        LOG_WARN("Resource type not found: {} for index: {}", magic_enum::enum_name(type), index);
-        return resourceParam;
-    }
-
-    auto fResource = &resourceIt->second;
-
     resourceParam.validity = (fResource->validity == FG_ResourceValidity::ValidNow)
                                  ? XEFG_SWAPCHAIN_RV_ONLY_NOW
                                  : XEFG_SWAPCHAIN_RV_UNTIL_NEXT_PRESENT;
@@ -280,6 +267,17 @@ xefg_swapchain_d3d12_resource_data_t XeFG_Dx12::GetResourceData(FG_ResourceType 
     }
 
     return resourceParam;
+}
+
+// Explicit opt-in for a fixed Starfield 4X session only. This does not touch
+// the saved multiplier or INI. Existing SDK, dynamic and game guards still apply.
+static bool AutopilotFixedFour(int active, int capacity)
+{
+    if (active != 3 || capacity <= 3 || State::Instance().gameName != "Starfield")
+        return false;
+    std::error_code ec;
+    const auto flag = Util::ExePath().parent_path() / L".gtxlab-autopilot-v03-fixed4";
+    return std::filesystem::is_regular_file(std::filesystem::symlink_status(flag, ec)) && !ec;
 }
 
 bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueue* cmdQueue, DXGI_SWAP_CHAIN_DESC* desc,
@@ -383,7 +381,8 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
     // Keep the configured active count; only reduce the unused reservation.
     // Do not change legacy SDK behavior, game-controlled FG or dynamic MFG.
     if (XeFGProxy::SetNumInterpolatedFrames() != nullptr &&
-        Config::Instance()->GTXLabXeFGRightSizeCapacity.value_or_default() &&
+        (Config::Instance()->GTXLabXeFGRightSizeCapacity.value_or_default() ||
+         AutopilotFixedFour(Config::Instance()->FGXeFGInterpolationCount.value_or_default(), intTarget)) &&
         !Config::Instance()->FGFollowsGame() &&
         !Config::Instance()->FGXeFGDynamicMFG.value_or_default() &&
         !Config::Instance()->ForceXeLL.value_or_default())
@@ -544,7 +543,8 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
     // Keep the configured active count; only reduce the unused reservation.
     // Do not change legacy SDK behavior, game-controlled FG or dynamic MFG.
     if (XeFGProxy::SetNumInterpolatedFrames() != nullptr &&
-        Config::Instance()->GTXLabXeFGRightSizeCapacity.value_or_default() &&
+        (Config::Instance()->GTXLabXeFGRightSizeCapacity.value_or_default() ||
+         AutopilotFixedFour(Config::Instance()->FGXeFGInterpolationCount.value_or_default(), intTarget)) &&
         !Config::Instance()->FGFollowsGame() &&
         !Config::Instance()->FGXeFGDynamicMFG.value_or_default() &&
         !Config::Instance()->ForceXeLL.value_or_default())
@@ -2410,7 +2410,7 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
             lastFormat[fIndex] = desc.Format;
         }
 
-        xefg_swapchain_d3d12_resource_data_t resourceParam = GetResourceData(type, fIndex);
+        xefg_swapchain_d3d12_resource_data_t resourceParam = GetResourceData(type, fResource);
         auto taggedState = resourceParam.incomingState;
         bool movedToCopyDest = false;
         auto tagCmdList = fResource->cmdList;

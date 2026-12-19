@@ -94,7 +94,8 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
     if (FusedClampOutput != nullptr && !CanFuseClamp())
         return false;
     if (FusedOwner && (!FusedClampOutput || FusedOwner->_buffer != FusedClampOutput ||
-                       FusedOwner->_bufferState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+                       (FusedOwner->_bufferState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS &&
+                        FusedOwner->_bufferState != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)))
         return false;
 
     LOG_DEBUG("[{0}] Start!", _name);
@@ -145,19 +146,22 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
         _device->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, currentHeap.GetUavCPU(2));
     }
 
-    // Keep the exposure transition and the dependency on the previous sums together.
+    // Both private destinations are first written by the same dispatch.
+    // Keep the previous sums dependency, including on first use.
+    const auto writeState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     auto dataBarrier = CD3DX12_RESOURCE_BARRIER::UAV(_data);
-    if (_exposureState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
-    {
-        const D3D12_RESOURCE_BARRIER barriers[] = {
-            CD3DX12_RESOURCE_BARRIER::Transition(_exposure, _exposureState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-            dataBarrier
-        };
-        InCmdList->ResourceBarrier(_countof(barriers), barriers);
-        _exposureState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    }
-    else
-        InCmdList->ResourceBarrier(1, &dataBarrier);
+    D3D12_RESOURCE_BARRIER startBarriers[3] {};
+    UINT count = 0;
+    if (FusedOwner && FusedOwner->_bufferState != writeState)
+        startBarriers[count++] =
+            CD3DX12_RESOURCE_BARRIER::Transition(FusedClampOutput, FusedOwner->_bufferState, writeState);
+    if (_exposureState != writeState)
+        startBarriers[count++] = CD3DX12_RESOURCE_BARRIER::Transition(_exposure, _exposureState, writeState);
+    startBarriers[count++] = dataBarrier;
+    InCmdList->ResourceBarrier(count, startBarriers);
+    if (FusedOwner)
+        FusedOwner->_bufferState = writeState;
+    _exposureState = writeState;
 
     ID3D12DescriptorHeap* heaps[] = { currentHeap.GetHeapCSU() };
     InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);

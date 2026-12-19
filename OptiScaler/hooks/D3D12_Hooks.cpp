@@ -2325,6 +2325,13 @@ void D3D12Hooks::ReportResourceIntelligence(uint64_t localBytes, uint64_t budget
     if (now - last < 5000 || !ritLastReport.compare_exchange_strong(last, now))
         return;
     ReportResidencyRequests();
+    // Keep all attribution totals and the game heap series every sample.
+    // Rotate bulky diagnostic snapshots at 60s unless full detail is enabled.
+    static std::atomic<uint64_t> lastBuckets { 0 };
+    const auto prior = lastBuckets.load(std::memory_order_relaxed);
+    const bool fullBuckets = RitDetailedEnabled() || prior == 0 || now - prior >= 60000;
+    if (fullBuckets)
+        lastBuckets.store(now, std::memory_order_relaxed);
     constexpr uint64_t MiB = 1024ull * 1024;
     uint64_t total = 0;
     uint64_t defaultBySource[RitSources] = {};
@@ -2340,6 +2347,8 @@ void D3D12Hooks::ReportResourceIntelligence(uint64_t localBytes, uint64_t budget
                 total += live;
                 if (h == 0)
                     defaultBySource[s] += live;
+                if (!fullBuckets && !(s == 0 && k == 4 && h == 0))
+                    continue;
                 LOG_INFO("GTXLab RIT bucket: source={} kind={} heap={} live_count={} live_KiB={} created_count={} created_KiB={} destroyed_count={} destroyed_KiB={}",
                          RitSourceNames[s], RitKindNames[k], RitHeapNames[h], b.liveCount.load(), live / 1024,
                          created, b.createdBytes.load() / 1024, b.destroyedCount.load(), b.destroyedBytes.load() / 1024);
