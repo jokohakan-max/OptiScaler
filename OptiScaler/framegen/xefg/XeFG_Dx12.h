@@ -61,6 +61,7 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     UINT64 _recoveryOverBytes = 0;
     double _recoveryBaselineMs = 0.0, _recoveryBeforeMs = 0.0;
     unsigned _recoverySlowWindows = 0;
+    unsigned _recoveryLowPressureWindows = 0;
     bool _recoveryRequested = false, _recoveryAttempted = false, _recoveryReported = false;
     ULONGLONG _recoveryLastPresentMs = 0, _recoveryLastAttemptMs = 0;
     UINT64 _recoveryBaselineOverBytes = 0;
@@ -164,3 +165,4 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     // Inherited via IFGFeature_Dx12
     bool SetInterpolatedFrameCount(UINT interpolatedFrameCount) override;
 };
+

@@ -878,6 +878,7 @@ void XeFG_Dx12::ClearRecoveryHistory(const char* reason)
     // Preserve the independent cooldown, including across context recreation.
     _recoveryStartedMs = _recoveryReadyMs = _recoveryAttemptMs = _recoveryResumeMs = 0;
     _recoverySlowWindows = _recoveryHealthyWindows = _recoveryBaselineSamples = 0;
+    _recoveryLowPressureWindows = 0;
     _recoveryRequested = _recoveryAttempted = _recoveryReported = _recoveryResumeReported = false;
     _recoveryBaselineMs = _recoveryBeforeMs = _recoveryAfterSum = 0.0;
     _recoveryBaselineOverBytes = _recoveryAnchorBytes = 0;
@@ -907,6 +908,7 @@ void XeFG_Dx12::ArmRecoveryEpisode(ULONGLONG now, const char* reason)
     _recoveryAttemptMs = 0;
     _recoveryAttempted = _recoveryReported = _recoveryRequested = _recoveryResumeReported = false;
     _recoverySlowWindows = _recoveryHealthyWindows = 0;
+    _recoveryLowPressureWindows = 0;
     LOG_INFO("GTXLab recovery armed: reason={} epoch={} baseline_ms={:.2f} baseline_over_MiB={}",
              reason, _recoveryEpoch, _recoveryBaselineMs, _recoveryBaselineOverBytes / (1024ull * 1024));
 }
@@ -949,6 +951,7 @@ void XeFG_Dx12::ObserveRecoveryTransition()
         _recoveryReadyMs = 0;
         _recoveryRequested = false;
         _recoverySlowWindows = _recoveryHealthyWindows = 0;
+        _recoveryLowPressureWindows = 0;
     }
     // A building exit can interrupt delivery without changing the NGX handle.
     // Do not treat a gap alone as proof of a fault: sustained foreground slowdown
@@ -1110,11 +1113,48 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
             _recoveryStartedMs = _recoveryReadyMs = 0;
             _recoveryRequested = false;
             _recoverySlowWindows = _recoveryHealthyWindows = 0;
+            _recoveryLowPressureWindows = 0;
             return;
         }
     }
     else
         _recoveryHealthyWindows = 0;
+
+    // A bounded Starfield-only probe for a post-transition regression with
+    // no VRAM overage. Require three complete, severe dual-clock windows, a
+    // trained baseline, stable allocation and the existing cooldown.
+    const auto allocationDelta = std::max(_recoveryUsageBytes, _recoveryAnchorBytes) -
+                                 std::min(_recoveryUsageBytes, _recoveryAnchorBytes);
+    const bool lowPressure = state.gameName == "Starfield" &&
+        Config::Instance()->GTXLabXeFGGapRecovery.value_or_default() &&
+        (_recoveryGapMs || _restartEpisode) && _recoveryReadyMs &&
+        now - _recoveryReadyMs >= 5000 && now - _recoveryReadyMs <= 60000 &&
+        memoryFresh && _recoveryOverBytes < 64ull * 1024 * 1024 &&
+        allocationDelta <= 128ull * 1024 * 1024 && _recoveryBaselineSamples >= 6;
+    if (lowPressure && !_recoveryAttempted && valid && _timingSamples >= 24 &&
+        _lastTimingReportMs >= _recoveryReadyMs &&
+        _recoverySlowFrames * 5 >= _timingSamples * 4 &&
+        meanMs >= std::max(90.0, 1.50 * _recoveryBaselineMs) &&
+        _optiTimeSum >= std::max(90.0, 1.50 * _recoveryBaselineMs) * _timingSamples)
+    {
+        if (!_recoveryLowPressureWindows)
+        {
+            _recoveryBeforeSum = 0.0;
+            _recoveryBeforeSamples = 0;
+        }
+        _recoverySlowWindows = 0;
+        _recoveryBeforeSum += meanMs * _timingSamples;
+        _recoveryBeforeSamples += _timingSamples;
+        if (++_recoveryLowPressureWindows >= 3)
+        {
+            _recoveryRequested = true;
+            _recoveryBeforeMs = _recoveryBeforeSum / _recoveryBeforeSamples;
+        }
+        LOG_INFO("GTXLab recovery no-pressure probe: epoch={} windows={} requested={} mean_ms={:.2f}",
+                 _recoveryEpoch, _recoveryLowPressureWindows, _recoveryRequested, meanMs);
+        return;
+    }
+    _recoveryLowPressureWindows = 0;
 
     if (_recoveryAttempted || _recoveryReadyMs == 0 || now - _recoveryReadyMs < 5000 ||
         state.GtxUpscalerTransitionPending() || !valid || _recoveryBaselineSamples < 3 ||
@@ -1128,6 +1168,7 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
                      _recoveryOverBytes / (1024ull * 1024), memoryFresh, FrameLimit::targetFps(),
                      IsGenerating(), _generationOff, _recoveryInterrupted, timingValid);
         _recoverySlowWindows = 0;
+        _recoveryLowPressureWindows = 0;
         _recoveryRequested = false;
         return;
     }
@@ -1176,6 +1217,7 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
     else
     {
         _recoverySlowWindows = 0;
+        _recoveryLowPressureWindows = 0;
         _recoveryRequested = false;
     }
 }
@@ -1187,6 +1229,15 @@ bool XeFG_Dx12::TryPerformanceRecovery()
     _recoveryRequested = false;
     auto& state = State::Instance();
     const auto now = GetTickCount64();
+    const auto allocationDelta = std::max(_recoveryUsageBytes, _recoveryAnchorBytes) -
+                                 std::min(_recoveryUsageBytes, _recoveryAnchorBytes);
+    const bool lowPressure = state.gameName == "Starfield" && _recoveryLowPressureWindows >= 3 &&
+        Config::Instance()->GTXLabXeFGGapRecovery.value_or_default() &&
+        (_recoveryGapMs || _restartEpisode) && _recoveryReadyMs &&
+        now - _recoveryReadyMs <= 60000 && allocationDelta <= 128ull * 1024 * 1024 &&
+        _recoveryOverBytes < 64ull * 1024 * 1024;
+    if (_recoveryLowPressureWindows >= 3 && !lowPressure)
+        return false;
     if (!Config::Instance()->GTXLabXeFGPerformanceRecovery.value_or_default() ||
         state.activeFgInput != FGInput::DLSSG || state.isShuttingDown ||
         _recoveryAttempted || _recoveryStartedMs == 0 || now - _recoveryStartedMs > 180000 ||
@@ -1195,7 +1246,7 @@ bool XeFG_Dx12::TryPerformanceRecovery()
         state.GtxUpscalerTransitionPending() || !IsGenerating() || _generationOff ||
         !Config::Instance()->IsFGEnabled() || FrameLimit::targetFps() > 0.0f ||
         _recoveryMemoryMs == 0 || now - _recoveryMemoryMs > 10000 ||
-        _recoveryOverBytes < 64ull * 1024 * 1024)
+        (_recoveryOverBytes < 64ull * 1024 * 1024 && !lowPressure))
         return false;
 
     DWORD pid = 0;
@@ -1959,6 +2010,7 @@ void XeFG_Dx12::ReleaseObjects()
     _recoveryStartedMs = _recoveryReadyMs = _recoveryAttemptMs = 0;
     _recoveryBaselineMs = _recoveryBeforeMs = 0.0;
     _recoverySlowWindows = 0;
+    _recoveryLowPressureWindows = 0;
     _recoveryRequested = _recoveryAttempted = _recoveryReported = _recoveryResumeReported = false;
     _recoveryLastPresentMs = 0;
     _recoveryBaselineOverBytes = 0;

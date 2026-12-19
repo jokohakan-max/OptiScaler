@@ -803,6 +803,15 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     if (!interior)
         samplePos = ClampCoord(p);
     float4 source = Source.Load(int3(samplePos, 0));
+    // Uniform no-op configuration: the prior path returned the source after
+    // building a full luma tile. Bypass its halo reads and group barrier.
+    [branch]
+    if (DynamicSharpenEnabled <= 0 && Sharpness <= 0.0 && ViewMode == 0)
+    {
+        if (p.x < DisplayWidth && p.y < DisplayHeight)
+            WritePassthrough(p, source.rgb, source.a, 0.0);
+        return;
+    }
     // Issue the independent halo fetch before any lane consumes its centre
     // colour. Keep the centre texel for both shared luminance and final RGB.
 
