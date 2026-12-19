@@ -84,7 +84,7 @@ static bool MenuOnOtherWindow(HWND hWnd)
 }
 
 static IID streamlineRiid {};
-static bool CheckForRealObject(std::string functionName, IUnknown* pObject, IUnknown** ppRealObject)
+static bool CheckForRealObject(const char* functionName, IUnknown* pObject, IUnknown** ppRealObject)
 {
     if (streamlineRiid.Data1 == 0)
     {
@@ -751,7 +751,8 @@ void MenuOverlayDx::CleanupRenderTarget(bool clearQueue, HWND hWnd)
 }
 
 void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags,
-                            const DXGI_PRESENT_PARAMETERS* pPresentParameters, IUnknown* pDevice, HWND hWnd, bool isUWP)
+                            const DXGI_PRESENT_PARAMETERS* pPresentParameters, IUnknown* pDevice, HWND hWnd, bool isUWP,
+                            ID3D12CommandQueue* knownQueue)
 {
     if (!Config::Instance()->OverlayMenu.value_or_default())
     {
@@ -777,15 +778,19 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     ID3D12Device* device12 = nullptr;
 
     // try to obtain directx objects and find the path
-    if (pDevice->QueryInterface(IID_PPV_ARGS(&device)) == S_OK)
+    if (!knownQueue && pDevice->QueryInterface(IID_PPV_ARGS(&device)) == S_OK)
     {
         if (!_dx11Device)
             LOG_DEBUG("D3D11Device captured");
 
         _dx11Device = true;
     }
-    else if (pDevice->QueryInterface(IID_PPV_ARGS(&cq)) == S_OK)
+    else if (knownQueue || pDevice->QueryInterface(IID_PPV_ARGS(&cq)) == S_OK)
     {
+        // LocalPresent already ruled out D3D11. Borrow its queried COM
+        // interface only for this synchronous call, never cache the loan.
+        if (knownQueue)
+            cq = knownQueue;
         if (!_dx12Device)
             LOG_DEBUG("D3D12CommandQueue captured");
 
@@ -869,7 +874,7 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     }
 
     // release used objects
-    if (cq != nullptr)
+    if (cq != nullptr && !knownQueue)
         cq->Release();
 
     if (device != nullptr)

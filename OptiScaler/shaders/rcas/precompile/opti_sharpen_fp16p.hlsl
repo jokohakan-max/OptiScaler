@@ -884,17 +884,19 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     // Negative luma (wide gamut / scRGB) was clamped to 0 at the tile load (TileLuma)
 
     float lumaC = taps[4];
-    float mn = taps[0];
-    float mx = taps[0];
+    // Balance the dependency chains for finite luma and the -1 sentinel.
+    // Keep the sum in its original order, including the centre tap.
+    const float4 firstFour = float4(taps[0], taps[1], taps[2], taps[3]);
+    const float4 lastFour = float4(taps[5], taps[6], taps[7], taps[8]);
+    const float4 lowFour = min(firstFour, lastFour);
+    const float4 highFour = max(firstFour, lastFour);
+    float mn = min(lumaC, min(min(lowFour.x, lowFour.y), min(lowFour.z, lowFour.w)));
+    float mx = max(lumaC, max(max(highFour.x, highFour.y), max(highFour.z, highFour.w)));
     float sum = taps[0];
 
     [unroll]
     for (int k = 1; k < 9; k++)
-    {
-        mn = min(mn, taps[k]);
-        mx = max(mx, taps[k]);
         sum += taps[k];
-    }
 
     // All tile values are finite, nonnegative luma or the invalid sentinel.
     // The already-computed min detects the same invalid 3x3 taps.

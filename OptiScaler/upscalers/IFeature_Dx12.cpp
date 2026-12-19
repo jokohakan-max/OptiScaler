@@ -9,6 +9,7 @@
 
 #include "IFeature_Dx12.h"
 #include "State.h"
+#include <framegen/xefg/GTXLabRestart.h>
 #include <misc/DeferredRelease.h>
 #include <hooks/D3D12_Hooks.h>
 #include <proxies/Dxgi_Proxy.h>
@@ -1021,6 +1022,18 @@ void IFeature_Dx12::ObserveFsrCost(ULONGLONG now, double ms)
         return;
 
     auto& cost = _fsrCost;
+    // Same render thread, adapter object, FFX model, preset and dimensions only.
+    // No reference crosses a thread switch. Never carry resources or frame history.
+    static thread_local GTXLabRestart::Reference reference;
+    const auto key = [&]()
+    {
+        auto* cfg = Config::Instance();
+        return GTXLabRestart::Reference {
+            reinterpret_cast<std::uintptr_t>(Device), cost.width, cost.height, cost.targetWidth, cost.targetHeight,
+            cfg->Fsr4Model.has_value() ? static_cast<unsigned>(*cfg->Fsr4Model) : ~0u,
+            cfg->Fsr4Preset.value_or(~0u), static_cast<unsigned>(cfg->Fsr4GpuSupport.value_or_default())
+        };
+    };
     if (cost.width != RenderWidth() || cost.height != RenderHeight() || cost.targetWidth != TargetWidth() ||
         cost.targetHeight != TargetHeight() || (cost.lastMs && now - cost.lastMs > 60000))
     {
@@ -1029,6 +1042,15 @@ void IFeature_Dx12::ObserveFsrCost(ULONGLONG now, double ms)
         cost.height = RenderHeight();
         cost.targetWidth = TargetWidth();
         cost.targetHeight = TargetHeight();
+        GTXLabRestart::corroborated.store(0, std::memory_order_relaxed);
+        if (state.gameName == "Starfield" && reference.Matches(key(), now))
+        {
+            cost.restarted = now;
+            LOG_INFO("GTXLab matched FSR restart: reference_ms={:.3f} age_ms={}",
+                     reference.baseline, now - reference.trained);
+        }
+        else
+            reference = {};
         state.gtxFsrSlowBlockMs.store(0, std::memory_order_relaxed);
     }
 
@@ -1037,6 +1059,8 @@ void IFeature_Dx12::ObserveFsrCost(ULONGLONG now, double ms)
     if (cost.lastMs && now - cost.lastMs >= 1000)
     {
         cost.gapMs = now;
+        cost.restartBlocks = cost.restartElevated = 0;
+        GTXLabRestart::corroborated.store(0, std::memory_order_relaxed);
         cost.sum = 0.0;
         cost.samples = cost.elevated = 0;
         state.gtxFsrSlowBlockMs.store(0, std::memory_order_relaxed);
@@ -1045,10 +1069,32 @@ void IFeature_Dx12::ObserveFsrCost(ULONGLONG now, double ms)
     cost.sum += ms;
     if (ms >= 1.25 * cost.baseline)
         ++cost.elevated;
+    if (cost.restarted && ms >= 1.25 * reference.baseline)
+        ++cost.restartElevated;
     if (++cost.samples < 16)
         return;
 
     const double avg = cost.sum / cost.samples;
+    if (cost.restarted)
+    {
+        if (now - cost.restarted > 15000 || !reference.Matches(key(), now))
+        {
+            cost.restarted = 0;
+            GTXLabRestart::corroborated.store(0, std::memory_order_relaxed);
+        }
+        else
+        {
+            // Two consecutive blocks. Neither a creation spike nor a single
+            // long sample can qualify. This does not feed the ordinary gap gate.
+            const bool high = cost.restartElevated >= 12 && avg >= 1.35 * reference.baseline;
+            cost.restartBlocks = high ? cost.restartBlocks + 1 : 0;
+            GTXLabRestart::corroborated.store(cost.restartBlocks >= 2 ? now : 0, std::memory_order_relaxed);
+            if (cost.restartBlocks == 2)
+                LOG_INFO("GTXLab FSR restart confirmed: baseline_ms={:.3f} block_ms={:.3f}",
+                         reference.baseline, avg);
+        }
+        cost.restartElevated = 0;
+    }
     if (cost.gapMs && now - cost.gapMs <= 15000 && cost.blocks >= 6)
     {
         // A single expensive frame must not certify an entire block.
@@ -1062,6 +1108,12 @@ void IFeature_Dx12::ObserveFsrCost(ULONGLONG now, double ms)
     {
         cost.baseline = cost.blocks ? 0.875 * cost.baseline + 0.125 * avg : avg;
         cost.blocks = std::min(cost.blocks + 1, 100u);
+        if (!cost.restarted && cost.blocks >= 6 && state.gameName == "Starfield")
+        {
+            reference = key();
+            reference.trained = now;
+            reference.baseline = cost.baseline;
+        }
     }
     cost.sum = 0.0;
     cost.samples = cost.elevated = 0;

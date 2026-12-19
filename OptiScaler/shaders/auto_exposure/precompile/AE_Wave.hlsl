@@ -28,9 +28,8 @@ static const float Fp16Max = 65504.0f;
 groupshared float WaveSums[64];
 groupshared uint WaveCount;
 
-float BoundedLuma(uint2 pos)
+float BoundedLuma(uint2 pos, float4 color)
 {
-    float4 color = Color.Load(int3(pos, 0));
     if (PassIndex >= 2)
     {
         // The fused path only accepts unsigned R11G11B10. Every finite texel
@@ -67,10 +66,19 @@ float TileLogSum(uint2 pos)
     [branch]
     if (PassIndex >= 2 && all(pos + uint2(16, 16) < RenderSize))
     {
-        const float a = BoundedLuma(pos);
-        const float b = BoundedLuma(pos + uint2(16, 0));
-        const float c = BoundedLuma(pos + uint2(0, 16));
-        const float d = BoundedLuma(pos + uint2(16, 16));
+        // Queue the independent texture reads together, before the first
+        // conditional sanitization or UAV write. Input and output are distinct.
+        const uint2 pb = pos + uint2(16, 0);
+        const uint2 pc = pos + uint2(0, 16);
+        const uint2 pd = pos + uint2(16, 16);
+        const float4 ca = Color.Load(int3(pos, 0));
+        const float4 cb = Color.Load(int3(pb, 0));
+        const float4 cc = Color.Load(int3(pc, 0));
+        const float4 cd = Color.Load(int3(pd, 0));
+        const float a = BoundedLuma(pos, ca);
+        const float b = BoundedLuma(pb, cb);
+        const float c = BoundedLuma(pc, cc);
+        const float d = BoundedLuma(pd, cd);
         return log((a * b) * (c * d));
     }
 
@@ -84,7 +92,7 @@ float TileLogSum(uint2 pos)
         {
             const uint2 p = pos + uint2(x, y);
             if (all(p < RenderSize))
-                sum += log(BoundedLuma(p));
+                sum += log(BoundedLuma(p, Color.Load(int3(p, 0))));
         }
     }
     return sum;

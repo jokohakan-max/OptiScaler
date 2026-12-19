@@ -34,6 +34,8 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     double _previousPresentTimeMs = 0.0;
     double _presentIntervalMs = 0.0;
     float _previousRawTimingMs = 0.0f;
+    double _submittedGapMs = 0.0;
+    bool _restartEpisode = false;
     UINT64 _lastSubmittedInput = 0;
     unsigned _sequentialInputs = 0;
     unsigned _staleTimingCorrections = 0;

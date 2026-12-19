@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "XeFG_Dx12.h"
+#include "GTXLabRestart.h"
 
 #include <hudfix/Hudfix_Dx11.h>
 #include <hudfix/Hudfix_Dx12.h>
@@ -109,6 +110,7 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
         _resetAfterMissingInputs = false;
         _previousPresentTimeMs = _presentIntervalMs = 0.0;
         _previousRawTimingMs = 0.0f;
+        _submittedGapMs = 0.0;
         _lastSubmittedInput = 0;
         _sequentialInputs = 0;
         _staleTimingCorrections = 0;
@@ -729,6 +731,7 @@ void XeFG_Dx12::Activate()
 
 void XeFG_Dx12::Deactivate()
 {
+    _submittedGapMs = 0.0;
     LOG_DEBUG("");
 
     if (_isActive)
@@ -883,6 +886,7 @@ void XeFG_Dx12::ClearRecoveryHistory(const char* reason)
     _recoveryBeforeSum = 0.0;
     _recoveryInterpolationCount = -1;
     _recoveryHoldMs = 0;
+    _restartEpisode = false;
 }
 
 void XeFG_Dx12::ArmRecoveryEpisode(ULONGLONG now, const char* reason)
@@ -897,6 +901,7 @@ void XeFG_Dx12::ArmRecoveryEpisode(ULONGLONG now, const char* reason)
         LOG_INFO("GTXLab recovery hold ended: reason=episode");
         _recoveryHoldMs = 0;
     }
+    _restartEpisode = false;
     _recoveryStartedMs = now;
     _recoveryReadyMs = 0;
     _recoveryAttemptMs = 0;
@@ -932,6 +937,7 @@ void XeFG_Dx12::ObserveRecoveryTransition()
     if (epoch != _recoveryEpoch)
     {
         _recoveryEpoch = epoch;
+        _submittedGapMs = 0.0;
         if (_recoveryAttemptMs != 0)
             ClearRecoveryHistory("upscaler_changed");
         _recoveryInterrupted = true;
@@ -939,6 +945,7 @@ void XeFG_Dx12::ObserveRecoveryTransition()
         // Do not freeze an untrained baseline during startup feature creation.
         if (_recoveryBaselineSamples >= 3)
             ArmRecoveryEpisode(now, "upscaler_release");
+        _restartEpisode = _recoveryStartedMs && !_recoveryAttempted && state.gameName == "Starfield";
         _recoveryReadyMs = 0;
         _recoveryRequested = false;
         _recoverySlowWindows = _recoveryHealthyWindows = 0;
@@ -1147,8 +1154,19 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
                             _recoveryOverBytes >= 192ull * 1024 * 1024 && _timingSamples >= 24 &&
                             _recoverySlowFrames * 5 >= _timingSamples * 4 &&
                             meanMs >= std::max(100.0, 1.70 * _recoveryBaselineMs);
-        if (++_recoverySlowWindows >= 2 || severe)
+        // The old per-instance FSR history cannot survive a feature recreation.
+        // A short-lived reference can corroborate a *full* severe restart window.
+        const bool restart = _restartEpisode && _recoveryBaselineSamples >= 6 &&
+                             Config::Instance()->GTXLabXeFGGapRecovery.value_or_default() &&
+                             GTXLabRestart::Severe(now, _recoveryReadyMs, _lastTimingReportMs,
+                                 GTXLabRestart::corroborated.load(std::memory_order_relaxed),
+                                 _timingSamples, _recoverySlowFrames, meanMs, _optiTimeSum / _timingSamples,
+                                 _recoveryBaselineMs, _recoveryOverBytes);
+        if (++_recoverySlowWindows >= 2 || severe || restart)
         {
+            if (restart)
+                LOG_INFO("GTXLab restart recovery corroborated: epoch={} slow={} frames={}",
+                         _recoveryEpoch, _recoverySlowFrames, _timingSamples);
             _recoveryRequested = true;
             _recoveryBeforeMs = _recoveryBeforeSum / _recoveryBeforeSamples;
             LOG_INFO("GTXLab recovery evidence: severe_gap={} slow_frames={} window_frames={} before_samples={}",
@@ -1211,7 +1229,7 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
     if (_lastTimingReportMs == 0)
         _lastTimingReportMs = now;
     ++_timingSamples;
-    if (_recoveryGapMs)
+    if (_recoveryGapMs || _restartEpisode)
     {
         const auto slow = std::max(90.0, 1.5 * _recoveryBaselineMs);
         if (gameMs >= slow && optiMs >= slow)
@@ -1285,6 +1303,9 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
 
 bool XeFG_Dx12::Dispatch()
 {
+    // One dispatch only, even on failed tags or missing inputs.
+    const auto previousGap = _submittedGapMs;
+    _submittedGapMs = 0.0;
     LOG_FUNC();
 
     // A game-off request alone is not sufficient: some games still supply valid FG inputs
@@ -1360,6 +1381,8 @@ bool XeFG_Dx12::Dispatch()
 
         if (uiResult != XEFG_SWAPCHAIN_RESULT_SUCCESS)
             LOG_ERROR("SetUiCompositionState error: {} ({})", magic_enum::enum_name(uiResult), (UINT) uiResult);
+        else if (guardStarfield)
+            LOG_INFO("GTXLab XeFG UI transition: enabled={} frame={}", _uiComposition, willDispatchFrame);
     }
 
     if (XeFGProxy::SetNumInterpolatedFrames() != nullptr)
@@ -1641,10 +1664,23 @@ bool XeFG_Dx12::Dispatch()
     // and leave normal frame generation and interpolation count unchanged.
     constexpr float longFrameGapMs = 250.0f;
     const float rawTimingMs = constData.frameRenderTime;
+    const bool sequential = _lastSubmittedInput != 0 && willDispatchFrame == _lastSubmittedInput + 1;
+    bool rememberGap = false;
+    if (previousGap && guardStarfield && sequential && timingSource == FrameTimeSource::Input &&
+        !timingFallback && !constData.resetHistory && !_resetAfterMissingInputs && !_reset[fIndex] &&
+        !Config::Instance()->FGSkipReset.value_or_default() && !state.GtxUpscalerTransitionPending() &&
+        !(haveBasis && cameraDirection.Cut(_submittedForward)) &&
+        GTXLabRestart::Echo(previousGap, rawTimingMs, _presentIntervalMs, state.lastFGFrameTime))
+    {
+        constData.frameRenderTime = static_cast<float>(_presentIntervalMs);
+        timingFallback = true;
+        LOG_INFO("GTXLab XeFG delayed gap matched: raw_ms={:.2f} present_ms={:.2f}",
+                 rawTimingMs, _presentIntervalMs);
+    }
     // A repeated large cached value is not another loading gap when a fresh
     // present interval on this swapchain is normal. Keep the first large value,
     // all genuine long present intervals, explicit reset flags and Zero mode.
-    if (temporalGuard && timingSource != FrameTimeSource::Zero &&
+    if (temporalGuard && timingSource != FrameTimeSource::Zero && constData.frameRenderTime >= longFrameGapMs &&
         std::isfinite(rawTimingMs) && rawTimingMs >= longFrameGapMs &&
         rawTimingMs == _previousRawTimingMs &&
         std::isfinite(_presentIntervalMs) && _presentIntervalMs >= 1.0 &&
@@ -1669,7 +1705,6 @@ bool XeFG_Dx12::Dispatch()
     // last successful submission separately. Require eight clean advances before
     // treating a jump as a cut so a steady non-unit stride cannot reset FG
     // on every frame. Guard long real gaps even with a short cached delta.
-    const bool sequential = _lastSubmittedInput != 0 && willDispatchFrame == _lastSubmittedInput + 1;
     constexpr unsigned armAfter = 8;
     const bool skipped = _sequentialInputs >= armAfter && willDispatchFrame > _lastSubmittedInput && !sequential;
     const bool presentGap = timingSource != FrameTimeSource::Zero && std::isfinite(_presentIntervalMs) &&
@@ -1678,6 +1713,7 @@ bool XeFG_Dx12::Dispatch()
         !Config::Instance()->FGSkipReset.value_or_default() && inputState.gameName == "Starfield")
     {
         constData.resetHistory = true;
+        rememberGap = sequential && presentGap && timingSource == FrameTimeSource::Input && !timingFallback;
         LOG_INFO("GTXLab XeFG continuity reset: previous={} current={} present_ms={:.2f}",
                  _lastSubmittedInput, willDispatchFrame, _presentIntervalMs);
     }
@@ -1787,6 +1823,7 @@ bool XeFG_Dx12::Dispatch()
     if (result == XEFG_SWAPCHAIN_RESULT_SUCCESS)
     {
         _resetAfterMissingInputs = false;
+        _submittedGapMs = rememberGap ? _presentIntervalMs : 0.0;
         _previousRawTimingMs = rawTimingMs;
         _sequentialInputs = sequential && !constData.resetHistory ? std::min(armAfter, _sequentialInputs + 1u) : 0u;
         _submittedForward = haveBasis ? cameraDirection : GTXLabCamera::Direction {};
