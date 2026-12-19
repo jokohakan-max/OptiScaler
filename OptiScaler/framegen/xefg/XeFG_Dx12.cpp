@@ -125,7 +125,7 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
         _recoveryUsageBytes = _recoveryOverBytes = 0;
         _recoveryInterrupted = false;
         _previousGameMs = _gameDeltaMax = _gameDeltaSum = 0.0;
-        _gameDeltaCount = _recoverySlowFrames = 0;
+        _gameDeltaCount = _recoverySlowFrames = _recoveryNoPressureFrames = 0;
         _memoryBudgetAdapter.Reset();
         _memoryBudgetAdapterLuid = {};
         _lastTimingReportMs = 0;
@@ -223,6 +223,7 @@ bool XeFG_Dx12::DestroySwapchainContext()
             // New context starts with its defaults, Dispatch sets them again
             _framesToInterpolate = -1;
             _uiComposition = false;
+            _uiRetryAfterMs = 0;
 
             // Its XeLL context isn't read anymore
             InputCommon::release_xefg_xell();
@@ -1128,14 +1129,14 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
     const bool lowPressure = state.gameName == "Starfield" &&
         Config::Instance()->GTXLabXeFGGapRecovery.value_or_default() &&
         (_recoveryGapMs || _restartEpisode) && _recoveryReadyMs &&
-        now - _recoveryReadyMs >= 5000 && now - _recoveryReadyMs <= 60000 &&
+        now - _recoveryReadyMs >= 5000 && now - _recoveryReadyMs <= 90000 &&
         memoryFresh && _recoveryOverBytes < 64ull * 1024 * 1024 &&
         allocationDelta <= 128ull * 1024 * 1024 && _recoveryBaselineSamples >= 6;
     if (lowPressure && !_recoveryAttempted && valid && _timingSamples >= 24 &&
         _lastTimingReportMs >= _recoveryReadyMs &&
-        _recoverySlowFrames * 5 >= _timingSamples * 4 &&
-        meanMs >= std::max(90.0, 1.50 * _recoveryBaselineMs) &&
-        _optiTimeSum >= std::max(90.0, 1.50 * _recoveryBaselineMs) * _timingSamples)
+        _recoveryNoPressureFrames * 5 >= _timingSamples * 4 &&
+        meanMs >= std::max(65.0, 1.30 * _recoveryBaselineMs) &&
+        _optiTimeSum >= std::max(65.0, 1.30 * _recoveryBaselineMs) * _timingSamples)
     {
         if (!_recoveryLowPressureWindows)
         {
@@ -1150,8 +1151,9 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
             _recoveryRequested = true;
             _recoveryBeforeMs = _recoveryBeforeSum / _recoveryBeforeSamples;
         }
-        LOG_INFO("GTXLab recovery no-pressure probe: epoch={} windows={} requested={} mean_ms={:.2f}",
-                 _recoveryEpoch, _recoveryLowPressureWindows, _recoveryRequested, meanMs);
+        LOG_INFO("GTXLab recovery no-pressure probe: epoch={} windows={} requested={} mean_ms={:.2f} paired_slow={}/{} threshold_ms={:.2f}",
+                 _recoveryEpoch, _recoveryLowPressureWindows, _recoveryRequested, meanMs,
+                 _recoveryNoPressureFrames, _timingSamples, std::max(65.0, 1.30 * _recoveryBaselineMs));
         return;
     }
     _recoveryLowPressureWindows = 0;
@@ -1234,7 +1236,7 @@ bool XeFG_Dx12::TryPerformanceRecovery()
     const bool lowPressure = state.gameName == "Starfield" && _recoveryLowPressureWindows >= 3 &&
         Config::Instance()->GTXLabXeFGGapRecovery.value_or_default() &&
         (_recoveryGapMs || _restartEpisode) && _recoveryReadyMs &&
-        now - _recoveryReadyMs <= 60000 && allocationDelta <= 128ull * 1024 * 1024 &&
+        now - _recoveryReadyMs <= 90000 && allocationDelta <= 128ull * 1024 * 1024 &&
         _recoveryOverBytes < 64ull * 1024 * 1024;
     if (_recoveryLowPressureWindows >= 3 && !lowPressure)
         return false;
@@ -1285,6 +1287,9 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
         const auto slow = std::max(90.0, 1.5 * _recoveryBaselineMs);
         if (gameMs >= slow && optiMs >= slow)
             ++_recoverySlowFrames;
+        const auto moderate = std::max(65.0, 1.30 * _recoveryBaselineMs);
+        if (std::isfinite(gameMs) && std::isfinite(optiMs) && gameMs >= moderate && optiMs >= moderate)
+            ++_recoveryNoPressureFrames;
     }
     if (fallback)
         ++_timingFallbacks;
@@ -1345,7 +1350,7 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
                           std::max(_gameTimeMax, _optiTimeMax),
                           foregroundPid == GetCurrentProcessId() && window != nullptr && !IsIconic(window));
     _recoveryInterrupted = false;
-    _gameDeltaCount = _recoverySlowFrames = 0;
+    _gameDeltaCount = _recoverySlowFrames = _recoveryNoPressureFrames = 0;
     _gameDeltaSum = _gameDeltaMax = 0.0;
     _lastTimingReportMs = now;
     _timingSamples = _timingFallbacks = _invalidGameTimes = _invalidOptiTimes = 0;
@@ -1413,16 +1418,14 @@ bool XeFG_Dx12::Dispatch()
     auto& state = State::Instance();
 
     if (XeFGProxy::SetUiCompositionState() != nullptr &&
-        Config::Instance()->FGXeFGUIComposition.value_or_default() != _uiComposition && IsUsingHudless(fIndex))
+        Config::Instance()->FGXeFGUIComposition.value_or_default() != _uiComposition && IsUsingHudless(fIndex) &&
+        GetTickCount64() >= _uiRetryAfterMs)
     {
-        // To prevent XeLL issues
-        LOG_DEBUG("UI Composition state changed {}, skipping rendering for 10 frames", _uiComposition);
-        state.WAR_xefgRequestFGToggle = true;
-
-        _uiComposition = Config::Instance()->FGXeFGUIComposition.value_or_default();
+        // Do not commit a UI composition change until XeFG accepts it.
+        const bool requestedUi = Config::Instance()->FGXeFGUIComposition.value_or_default();
 
         auto uiState =
-            _uiComposition ? XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_ENABLED : XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_DISABLED;
+            requestedUi ? XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_ENABLED : XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_DISABLED;
 
 #ifndef DONT_USE_XMX
         ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
@@ -1431,9 +1434,18 @@ bool XeFG_Dx12::Dispatch()
         auto uiResult = XeFGProxy::SetUiCompositionState()(_swapChainContext, uiState);
 
         if (uiResult != XEFG_SWAPCHAIN_RESULT_SUCCESS)
+        {
+            _uiRetryAfterMs = GetTickCount64() + 5000;
             LOG_ERROR("SetUiCompositionState error: {} ({})", magic_enum::enum_name(uiResult), (UINT) uiResult);
-        else if (guardStarfield)
-            LOG_INFO("GTXLab XeFG UI transition: enabled={} frame={}", _uiComposition, willDispatchFrame);
+        }
+        else
+        {
+            _uiComposition = requestedUi;
+            _uiRetryAfterMs = 0;
+            state.WAR_xefgRequestFGToggle = true;
+            if (guardStarfield)
+                LOG_INFO("GTXLab XeFG UI transition: enabled={} frame={}", _uiComposition, willDispatchFrame);
+        }
     }
 
     if (XeFGProxy::SetNumInterpolatedFrames() != nullptr)

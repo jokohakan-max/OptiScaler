@@ -44,6 +44,7 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     std::atomic<UINT64> _velocityTaggedFrame[BUFFER_COUNT] {};
     std::optional<bool> _haveHudless = std::nullopt;
     bool _uiComposition = false;
+    ULONGLONG _uiRetryAfterMs = 0;
     std::optional<bool> _appliedDebugTag;
     std::optional<bool> _appliedDebugOnlyInterpolation;
 
@@ -70,7 +71,7 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     UINT64 _recoveryUsageBytes = 0, _recoveryAnchorBytes = 0;
     ULONGLONG _recoveryResumeMs = 0;
     ULONGLONG _recoveryGapMs = 0;
-    unsigned _recoverySlowFrames = 0;
+    unsigned _recoverySlowFrames = 0, _recoveryNoPressureFrames = 0;
     unsigned _recoveryBeforeSamples = 0;
     double _recoveryBeforeSum = 0.0;
     double _recoveryAfterSum = 0.0;
