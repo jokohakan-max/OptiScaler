@@ -54,6 +54,7 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
                   RcasConstants InConstants, ID3D12Resource* OutResource, ID3D12Resource* InDepth = nullptr,
                   bool MeasureGpuTime = true);
 
+    void RetireIdleBuffer();
     ID3D12Resource* Buffer() { return _buffer; }
     bool CanRender() const { return _init && _buffer != nullptr; }
 

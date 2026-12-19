@@ -273,6 +273,15 @@ bool RCAS_Dx12::CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InS
     return result;
 }
 
+// Keep the compiled pipelines, descriptors and timestamps. Subsequent
+// use gets a fresh resource and rebinds the input in each descriptor slot.
+void RCAS_Dx12::RetireIdleBuffer()
+{
+    _inputViewReady.fill(false);
+    DeferredRelease::Release(_buffer);
+    _bufferState = D3D12_RESOURCE_STATE_COMMON;
+}
+
 void RCAS_Dx12::SetBufferState(ID3D12GraphicsCommandList* InCommandList, D3D12_RESOURCE_STATES InState)
 {
     return Shader_Dx12::SetBufferState(InCommandList, InState, _buffer, &_bufferState);

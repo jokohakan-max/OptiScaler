@@ -349,6 +349,8 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                 if (useBiasForTransparency)
                     params.transparencyAndComposition =
                         ffxApiGetResourceDX12(paramReactiveMask2, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+                if (biasStrength > 0.0f)
+                    _lastBiasUseMs = GetTickCount64();
                 if (biasStrength > 0.0f && Bias == nullptr)
                     Bias = std::make_unique<Bias_Dx12>("Bias", Device);
 
@@ -710,6 +712,13 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
 UINT64 FFXFeatureDx12::BackendScratchAllocationBytes(bool memoryPressure, ULONGLONG now)
 {
+    // Like the clamp, reactive bias has no history and is created on demand.
+    if (memoryPressure && Bias && _lastBiasUseMs && now - _lastBiasUseMs >= 15000)
+    {
+        Bias.reset();
+        _lastBiasUseMs = 0;
+        LOG_INFO("GTXLab: retired dormant FFX bias under memory pressure");
+    }
     // The clamp is stateless. Retire only if the input/model has not needed it for 15 seconds.
     // Its destructor defers release of GPU objects through the existing retirement mechanism.
     if (memoryPressure && _colorClamp && _lastColorClampUseMs != 0 &&

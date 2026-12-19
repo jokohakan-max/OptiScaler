@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "D3D12_Hooks.h"
+#include <bit>
 #include "Sampler_Overrides.h"
 
 #include <Util.h>
@@ -234,7 +235,16 @@ struct RootBindings
     {
         signature = newSignature;
         layout = std::move(newLayout);
-        args.assign(layout ? layout->params.size() : 0, RootArg {});
+        // Invalidate tags, not the 64-DWORD payload of every reused slot.
+        // Restore reads only the field identified by type. Constants also
+        // require a set mask bit. resize value-initializes new slots.
+        const auto oldCount = args.size();
+        args.resize(layout ? layout->params.size() : 0);
+        for (size_t i = 0; i < std::min(oldCount, args.size()); ++i)
+        {
+            args[i].type = RootEntryType::Invalid;
+            args[i].constantsMask = 0;
+        }
     }
 
     void Clear()
@@ -1233,20 +1243,15 @@ static void RestoreBindings(ID3D12GraphicsCommandList* cmdList, const RootBindin
             if (auto hook = T::Constants().GetHook())
             {
                 // Restore each contiguous run of DWORDs the game actually set
-                UINT dw = 0;
-                while (dw < kMaxRootConstants)
+                auto mask = arg.constantsMask;
+                while (mask)
                 {
-                    if (((arg.constantsMask >> dw) & 1) == 0)
-                    {
-                        ++dw;
-                        continue;
-                    }
-
-                    const UINT start = dw;
-                    while (dw < kMaxRootConstants && ((arg.constantsMask >> dw) & 1))
-                        ++dw;
-
-                    hook(cmdList, i, dw - start, &arg.constants[start], start);
+                    const UINT start = static_cast<UINT>(std::countr_zero(mask));
+                    const UINT count = static_cast<UINT>(std::countr_one(mask >> start));
+                    hook(cmdList, i, count, &arg.constants[start], start);
+                    if (start + count == 64)
+                        break;
+                    mask &= UINT64_MAX << (start + count);
                 }
             }
             else

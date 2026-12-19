@@ -374,6 +374,7 @@ bool IFeature_Dx12::Init(ID3D12Device* InDevice, ID3D12GraphicsCommandList* InCo
         _gpuStageStats = {};
         _lastGpuStageReportMs = 0;
         _fsrCost = {};
+        _lastRcasUseMs = 0;
         RCAS = std::make_unique<RCAS_Dx12>("RCAS", InDevice);
         // FFX creates its bias shader only when a usable input mask requests it.
         // Other backends retain their existing allocation behavior.
@@ -552,6 +553,7 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     const auto setupRcas = [&](ID3D12Resource* nextOutput) -> ID3D12Resource*
     {
         // Same checks as Dispatch, a skipped pass must not take over the output
+        _lastRcasUseMs = GetTickCount64();
         if (paramMotion && paramOutput &&
             RCAS->CreateBufferResource(Device, nextOutput, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) &&
             RCAS->CanRender())
@@ -902,7 +904,10 @@ void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
     // local budget. Require consecutive near-budget samples; actual excess
     // still triggers the existing immediate cleanup path. Never evict a game
     // allocation, shrink active histories or reduce render dimensions.
-    constexpr UINT64 ReserveBytes = 128ull * 1024 * 1024;
+    // On small local budgets, allow two samples of lead time below 256 MiB.
+    // All retirement is private and deferred. Do not force residency changes.
+    constexpr UINT64 unit = 1024ull * 1024ull;
+    const UINT64 ReserveBytes = local.Budget <= 4096ull * unit ? 256ull * unit : 128ull * unit;
     const bool overBudget = local.Budget != 0 && local.CurrentUsage > local.Budget;
     const bool lowHeadroom = local.Budget != 0 &&
                              (overBudget || local.Budget - local.CurrentUsage <= ReserveBytes);
@@ -915,11 +920,23 @@ void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
     }
     const bool reclaimScratch = overBudget || (lowHeadroom && _gtxLowHeadroomSamples >= 2);
 
-    // Retire only private padding scratch that has been unused for 15 seconds.
+    const bool severe = overBudget && local.CurrentUsage - local.Budget >= 64ull * unit;
+    const auto idleMs = severe ? 6000ull : 15000ull;
+    if (!force && reclaimScratch && RCAS && RCAS->Buffer() && _lastRcasUseMs &&
+        now - _lastRcasUseMs >= idleMs)
+    {
+        const auto bytes = ScratchAllocationBytes(RCAS->Buffer());
+        RCAS->RetireIdleBuffer();
+        _lastRcasUseMs = 0;
+        LOG_INFO("GTXLab VRAM trim: rcas_KiB={} over_MiB={}", bytes / 1024,
+                 overBudget ? (local.CurrentUsage - local.Budget) / unit : 0);
+    }
+
+    // Retire only idle padding, never change the requested image.
     // Sample runs before Evaluate builds the next command list's pass graph.
     // The existing RC_Dx12 destructor defers GPU object release.
     if (!force && reclaimScratch &&
-        _lastPadUseMs != 0 && now - _lastPadUseMs >= 15000)
+        _lastPadUseMs != 0 && now - _lastPadUseMs >= idleMs)
     {
         unsigned int retired = 0;
         for (auto& copy : PadCopy)
@@ -946,7 +963,7 @@ void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
         for (size_t slot = 0; slot < SubrectCopy.size(); ++slot)
         {
             if (SubrectCopy[slot] && _subrectLastUseMs[slot] != 0 &&
-                now - _subrectLastUseMs[slot] >= 15000)
+                now - _subrectLastUseMs[slot] >= idleMs)
             {
                 SubrectCopy[slot].reset();
                 _subrectCopied[slot] = nullptr;

@@ -64,7 +64,11 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
     const auto invalidTicket = _invalidInferredRetry.load(std::memory_order_relaxed);
     const bool retryPacing = guard && cappedGuard && Config::Instance()->GTXLabXeLLRetryPacing.value_or_default();
     const bool sameId = guard && invalidTicket && static_cast<uint32_t>(invalidTicket >> 32) == frame_id;
-    const bool samePace = retryPacing && sameId && pace.owner == this && pace.ticket == invalidTicket &&
+    // On uncapped transitions a stale inferred ID can be rejected for
+    // seconds. Back off only after two SDK rejections on the same thread,
+    // just as for short capped intervals. A new ID immediately probes XeLL.
+    const bool trackRetry = retryPacing || (guard && intervalUs == 0);
+    const bool samePace = trackRetry && sameId && pace.owner == this && pace.ticket == invalidTicket &&
                           pace.interval == intervalUs;
     const auto age = sameId ? static_cast<uint32_t>(GetTickCount() - static_cast<uint32_t>(invalidTicket)) : 0u;
     const bool suppressInvalidRetry = sameId && age < (samePace && pace.repeated ? 400u : 100u);
@@ -143,7 +147,7 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
             {
                 const auto ticket = (static_cast<uint64_t>(frame_id) << 32) | GetTickCount();
                 _invalidInferredRetry.store(ticket, std::memory_order_relaxed);
-                if (retryPacing)
+                if (trackRetry)
                     pace = { this, ticket, intervalUs, samePace, std::chrono::steady_clock::now() };
             }
             _lastSuccessfulSleepFrame.store(UINT64_MAX, std::memory_order_relaxed);

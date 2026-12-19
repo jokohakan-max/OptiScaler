@@ -14,6 +14,7 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
     bool _customAutoExposure = false;
 
     std::unique_ptr<ColorClamp_Dx12> _colorClamp;
+    ULONGLONG _lastBiasUseMs = 0;
     ULONGLONG _lastColorClampUseMs = 0;
     bool _compactClampUsed = false;
     bool _compactClampPrevious = false;

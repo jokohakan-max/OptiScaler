@@ -794,7 +794,14 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
 
     // GTXLab: reuse the centre colour for the output and the luminance tile.
     // Partial groups still fill the tile with clamped coordinates.
-    const int2 samplePos = ClampCoord(p);
+    // A uniform decision for the whole tile, including the outer halo.
+    // Only edge tiles need clamping. No pixel or neighbourhood tap is removed.
+    const int2 extent = int2(DisplayWidth, DisplayHeight);
+    const bool interior = all(groupOrigin >= 0) && all(groupOrigin + TILE <= extent);
+    int2 samplePos = p;
+    [branch]
+    if (!interior)
+        samplePos = ClampCoord(p);
     float4 source = Source.Load(int3(samplePos, 0));
     // Start the independent motion lookup before filling the halo. Only valid pixels
     // use intensity, and the whole group still participates in the shared tile.
@@ -821,7 +828,11 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
             const uint column = strip % (2 * BORDER);
             local = int2(column < BORDER ? column : column + 16, strip / (2 * BORDER));
         }
-        s_luma[local.y][local.x] = TileLuma(LoadColor(groupOrigin + local));
+        int2 haloPos = groupOrigin + local;
+        [branch]
+        if (!interior)
+            haloPos = ClampCoord(haloPos);
+        s_luma[local.y][local.x] = TileLuma(Source.Load(int3(haloPos, 0)).rgb);
     }
 
     GroupMemoryBarrierWithGroupSync();

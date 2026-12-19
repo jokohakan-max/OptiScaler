@@ -78,6 +78,7 @@ class IFeature_Dx12 : public virtual IFeature
     std::array<std::unique_ptr<RC_Dx12>, PadSlotCount> PadCopy;
     bool _padWarned = false;
     // Last actual padding use, for pressure-driven retirement of inactive scratch.
+    ULONGLONG _lastRcasUseMs = 0;
     ULONGLONG _lastPadUseMs = 0;
     unsigned int _gtxLowHeadroomSamples = 0;
 
