@@ -285,10 +285,6 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         }
     }
 
-    ID3D12Resource* paramTransparency = nullptr;
-    if (InParameters->Get("FSR.transparencyAndComposition", &paramTransparency) != NVSDK_NGX_Result_Success)
-        InParameters->Get("FSR.transparencyAndComposition", (void**) &paramTransparency);
-
     ID3D12Resource* paramReactiveMask = nullptr;
     if (InParameters->Get("FSR.reactive", &paramReactiveMask) != NVSDK_NGX_Result_Success)
         InParameters->Get("FSR.reactive", (void**) &paramReactiveMask);
@@ -307,6 +303,11 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     if (!Config::Instance()->DisableReactiveMask.value_or(paramReactiveMask == nullptr &&
                                                           paramReactiveMask2 == nullptr))
     {
+        // GTXLab 1.4: only query transparency when mask processing is active.
+        ID3D12Resource* paramTransparency = nullptr;
+        if (InParameters->Get("FSR.transparencyAndComposition", &paramTransparency) != NVSDK_NGX_Result_Success)
+            InParameters->Get("FSR.transparencyAndComposition", (void**) &paramTransparency);
+
         if (paramTransparency != nullptr)
         {
             LOG_DEBUG("Using FSR transparency mask..");

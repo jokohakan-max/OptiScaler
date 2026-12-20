@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "ll_xell.h"
+#include "../../GTXLabQueue.h"
 
 #include <Util.h>
 #include <magic_enum.hpp>
@@ -19,6 +20,7 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
     struct SleepStats
     {
         ULONGLONG reportMs = GetTickCount64();
+        GTXLabQueue::Stats queue;
         unsigned calls = 0;
         unsigned fallbackCalls = 0;
         unsigned inferredCalls = 0;
@@ -141,6 +143,10 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         if (result == XELL_RESULT_SUCCESS)
         {
             _lastSuccessfulSleepFrame.store(frame_id, std::memory_order_relaxed);
+            // Only the inferred Reflex sleep preceding simulation. Do not
+            // replace XeLL pacing or alter its measured SDK duration.
+            if (guard && intervalUs == 0 && elapsed >= 8.0 && elapsed < 120.0)
+                GTXLabQueue::BeforeSimulation(stats.queue);
             if (inferred && invalidTicket != 0)
             {
                 auto prior = invalidTicket;
@@ -197,6 +203,10 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         if (stats.retryRequestedUs)
             LOG_INFO("GTXLab XeLL fallback pacing: full_us={} requested_us={} extended_retries={}",
                      stats.retryRequestedUs, stats.retryQueuedUs, stats.extendedRetries);
+        if (stats.queue.samples)
+            LOG_INFO("GTXLab queue probe: samples={} backlogged={} nudges={} cleared={} stopped={} wait_ms={:.3f}",
+                     stats.queue.samples, stats.queue.backlogged, stats.queue.nudges, stats.queue.cleared,
+                     stats.queue.stopped, stats.queue.waitMs);
         stats = SleepStats {};
     }
 }

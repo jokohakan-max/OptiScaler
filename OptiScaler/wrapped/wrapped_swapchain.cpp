@@ -413,8 +413,19 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> queriedQueue;
     Microsoft::WRL::ComPtr<ID3D12Device> presentDevice;
 
-    // try to obtain directx objects and find the path
-    if (pDevice->QueryInterface(IID_PPV_ARGS(&device)) == S_OK)
+    // GTXLab: probe the last successful queue first on an established Starfield
+    // XeFG path. This per-thread identity is a hint only. Never dereference
+    // it or reuse a COM reference across presents, even after a device reset.
+    static thread_local UINT_PTR previousQueueSource = 0;
+    const auto& presentState = State::Instance();
+    const bool preferQueue = willPresent && previousQueueSource == reinterpret_cast<UINT_PTR>(pDevice) &&
+                             presentState.activeFgOutput == FGOutput::XeFG &&
+                             presentState.activeFgInput == FGInput::DLSSG &&
+                             presentState.swapchainInteropApi != SwapchainInteropApi::Dx11wDx12 &&
+                             presentState.gameName == "Starfield";
+    const bool haveQueue = preferQueue && pDevice->QueryInterface(IID_PPV_ARGS(&cq)) == S_OK;
+    previousQueueSource = 0;
+    if (!haveQueue && pDevice->QueryInterface(IID_PPV_ARGS(&device)) == S_OK)
     {
         isD3D11 = true;
         device->Release();
@@ -430,7 +441,7 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
             State::Instance().currentD3D11Device = device;
         }
     }
-    else if (pDevice->QueryInterface(IID_PPV_ARGS(&cq)) == S_OK)
+    else if (haveQueue || (!preferQueue && pDevice->QueryInterface(IID_PPV_ARGS(&cq)) == S_OK))
     {
         // Keep the queried interface (not its unwrapped alias) alive for
         // both latency markers. No second query on each generated present.
@@ -455,6 +466,8 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
         {
             // Share this query with the overlay for this present only.
             presentDevice.Attach(device12);
+            if (willPresent)
+                previousQueueSource = reinterpret_cast<UINT_PTR>(pDevice);
 
             if (!_dx12Device)
                 LOG_DEBUG("D3D12Device captured");

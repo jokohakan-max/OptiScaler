@@ -28,9 +28,9 @@ static const float Fp16Max = 65504.0f;
 groupshared float WaveSums[64];
 groupshared uint WaveCount;
 
-float ExposureLuma(float3 color)
+float NonnegativeExposureLuma(float3 color)
 {
-    const float3 rgb = max(0.0f, color) / PreExposure;
+    const float3 rgb = color / PreExposure;
     const float luma = min(dot(rgb, float3(0.2126f, 0.7152f, 0.0722f)), Fp16Max);
     return max(Epsilon, luma);
 }
@@ -59,7 +59,7 @@ float BoundedLuma(uint2 pos, float4 color)
         ClampedColor[pos] = float4(stored, 1.0f);
     }
     // Exposure is applied after FSR removes pre-exposure, so it has to be measured without it too
-    return ExposureLuma(color.rgb);
+    return NonnegativeExposureLuma(max(0.0f, color.rgb));
 }
 
 float TileLogSum(uint2 pos)
@@ -90,8 +90,11 @@ float TileLogSum(uint2 pos)
             ClampedColor[pb] = float4(cb.rgb, 1.0f);
             ClampedColor[pc] = float4(cc.rgb, 1.0f);
             ClampedColor[pd] = float4(cd.rgb, 1.0f);
-            return log((ExposureLuma(ca.rgb) * ExposureLuma(cb.rgb)) *
-                       (ExposureLuma(cc.rgb) * ExposureLuma(cd.rgb)));
+            // GTXLab 1.4: all 12 unsigned bit patterns passed the finite
+            // threshold above. Negative values have the sign bit set, so
+            // max(0, c) is the identity here. Keep it in the fallback.
+            return log((NonnegativeExposureLuma(ca.rgb) * NonnegativeExposureLuma(cb.rgb)) *
+                       (NonnegativeExposureLuma(cc.rgb) * NonnegativeExposureLuma(cd.rgb)));
         }
         const float a = BoundedLuma(pos, ca);
         const float b = BoundedLuma(pb, cb);

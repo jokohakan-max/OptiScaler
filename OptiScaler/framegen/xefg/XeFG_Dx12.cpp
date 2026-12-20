@@ -199,6 +199,7 @@ HWND XeFG_Dx12::Hwnd() { return _hwnd; }
 
 bool XeFG_Dx12::DestroySwapchainContext()
 {
+    _queueFeed.Reset();
     LOG_DEBUG("");
 
     if (_swapChainContext != nullptr && !State::Instance().isShuttingDown)
@@ -732,6 +733,7 @@ void XeFG_Dx12::Activate()
 
 void XeFG_Dx12::Deactivate()
 {
+    _queueFeed.Invalidate();
     _submittedGapMs = 0.0;
     LOG_DEBUG("");
 
@@ -1942,6 +1944,17 @@ bool XeFG_Dx12::Dispatch()
         _sequentialInputs = sequential && !constData.resetHistory ? std::min(armAfter, _sequentialInputs + 1u) : 0u;
         _submittedForward = haveBasis ? cameraDirection : GTXLabCamera::Direction {};
         _lastSubmittedInput = willDispatchFrame;
+
+        // One marker per confirmed slow *application* frame, after all
+        // required resource tags. Never mark an interpolated present.
+        if (guardStarfield && sequential && !constData.resetHistory && !timingFallback &&
+            !_generationOff && _framesToInterpolate == 3 && !state.GtxUpscalerTransitionPending() &&
+            !Config::Instance()->FGXeFGDynamicMFG.value_or_default() && FrameLimit::targetFps() <= 0.0f &&
+            _ftDelta[fIndex] >= 55 && _ftDelta[fIndex] < 130 && state.lastFGFrameTime >= 55 &&
+            state.lastFGFrameTime < 130 && _presentIntervalMs >= 55 && _presentIntervalMs < 130)
+            _queueFeed.Submit(_gameCommandQueue, _hwnd, _presentIntervalMs);
+        else
+            _queueFeed.Invalidate();
     }
 
     LOG_DEBUG("Result: Ok");
@@ -2063,6 +2076,7 @@ void XeFG_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgConstants)
 
 void XeFG_Dx12::ReleaseObjects()
 {
+    _queueFeed.Reset();
     _memoryBudgetAdapter.Reset();
     _memoryBudgetAdapterLuid = {};
     _lastMemorySampleMs = 0;
@@ -2356,6 +2370,8 @@ bool XeFG_Dx12::Present()
         return false;
 
     const auto dispatched = Dispatch();
+    if (!dispatched)
+        _queueFeed.Invalidate();
     // XeFG tags are valid until the next present. If we did not submit a new frame ID,
     // the SDK must not try to interpolate a second present using the consumed tags.
     // Use the existing waiting-for-new-frame recovery only on the Streamline input path.

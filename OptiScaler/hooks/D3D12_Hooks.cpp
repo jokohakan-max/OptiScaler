@@ -225,13 +225,37 @@ struct RootArg
     uint64_t constantsMask = 0;
 };
 
+// GTXLab V1.4: Per-command-list high-water storage. Reset the active
+// range on a rebind or close. The old vector kept the same allocation
+// but reconstructed (zeroed) every 64-DWORD slot on the next bind.
+// RootArg::constantsMask is cleared on bind and on a change of type.
+// RestoreBindings only reads contiguous runs set in that mask.
+struct RootConstantPool
+{
+    using Slot = std::array<uint32_t, kMaxRootConstants>;
+    std::vector<Slot> slots;
+    size_t active = 0;
+
+    void clear() { active = 0; }
+    bool empty() const { return active == 0; }
+    size_t size() const { return active; }
+    Slot& operator[](size_t i) { return slots[i]; }
+    const Slot& operator[](size_t i) const { return slots[i]; }
+    void emplace_back()
+    {
+        if (active == slots.size())
+            slots.emplace_back();
+        ++active;
+    }
+};
+
 struct RootBindings
 {
     ID3D12RootSignature* signature = nullptr;
     std::shared_ptr<const RootSigLayout> layout; // nullptr if the signature wasn't created through our hook
     std::vector<RootArg> args;
     // Allocate DWORD storage only for root constants, not descriptor tables/views.
-    std::vector<std::array<uint32_t, kMaxRootConstants>> constantValues;
+    RootConstantPool constantValues;
 
     void Bind(ID3D12RootSignature* newSignature, std::shared_ptr<const RootSigLayout> newLayout)
     {
@@ -592,8 +616,8 @@ static void WriteRootConstants(RootArg& arg, RootBindings& bindings, UINT destOf
 
     if (arg.constantsSlot == SIZE_MAX)
     {
-        arg.constantsSlot = bindings.constantValues.size();
         bindings.constantValues.emplace_back();
+        arg.constantsSlot = bindings.constantValues.size() - 1;
     }
     auto& values = bindings.constantValues[arg.constantsSlot];
     std::copy(src, src + count, values.begin() + destOffset);
