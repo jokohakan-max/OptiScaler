@@ -1737,7 +1737,7 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
                 // filter out possibly wrong measured high values
                 if (upscalerTime < 100.0)
                 {
-                    if (stagePath && fg->GetInterpolatedFrameCount() == 3 && fg->IsGenerating() &&
+                    if (stagePath && state.currentFG && state.currentFG == fg && state.currentFG->StagingReady() &&
                         !state.fgChanged && !state.scChanged && !state.GtxUpscalerTransitionPending())
                         stagedTime = upscalerTime;
                     else

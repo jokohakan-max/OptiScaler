@@ -131,7 +131,9 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     GTXLabOverlap::Gate _stageGate {};
     bool _stageCandidate = false;
     unsigned _stageAttempts = 0, _stagePrepared = 0, _stageRecycled = 0, _stagePeakUs = 0;
-    std::atomic<unsigned> _stageHits { 0 };
+    unsigned _slotHits[BUFFER_COUNT] {}, _stageHits = 0;
+    std::atomic<bool> _deferCounter { false };
+    bool StagingReady() const override final { return _deferCounter.load(std::memory_order_relaxed); }
     void ClearFrameStorage(int index) override final;
     void AfterXeFGPresent(bool complete, double presentMs) override final;
 

@@ -23,7 +23,8 @@ struct Gate
         active = false;
         last = 0;
         stable = 0;
-        cooldown = frames;
+        if (cooldown < frames)
+            cooldown = frames;
     }
 
     bool Accept(uint64_t id, bool valid, double interval, double present)

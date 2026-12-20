@@ -1425,9 +1425,9 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
     if (_stageAttempts)
     {
         LOG_INFO("GTXLab XeFG overlap: attempts={} prepared={} hits={} recycled={} fallback={} rollbacks={} peak_us={}",
-                 _stageAttempts, _stagePrepared, _stageHits.exchange(0, std::memory_order_relaxed), _stageRecycled,
+                 _stageAttempts, _stagePrepared, _stageHits, _stageRecycled,
                  _stageAttempts - _stagePrepared, _stageGate.rollbacks, _stagePeakUs);
-        _stageAttempts = _stagePrepared = _stageRecycled = _stagePeakUs = _stageGate.rollbacks = 0;
+        _stageAttempts = _stagePrepared = _stageHits = _stageRecycled = _stagePeakUs = _stageGate.rollbacks = 0;
     }
     if (_projectionReused || _projectionBuilt)
     {
@@ -2157,6 +2157,7 @@ void XeFG_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgConstants)
 void XeFG_Dx12::ReleaseObjects()
 {
     _stageCandidate = false;
+    _deferCounter.store(false, std::memory_order_relaxed);
     _stageGate.Stop(8);
     _restartRequest = {};
     _memoryBudgetAdapter.Reset();
@@ -2330,14 +2331,16 @@ void XeFG_Dx12::CreateObjects(ID3D12Device* InDevice)
 void XeFG_Dx12::ClearFrameStorage(int index)
 {
     static_assert(std::is_trivially_copyable_v<Dx12Resource>);
-    _stage[index].Begin(_frameResources[index], _frameCount,
-                        _framesToInterpolate == 3 && !_generationOff && IsGenerating());
+    // Eligibility was recorded under the presentation lock. Only an exact
+    // slot and input ID can consume the already-prepared empty storage.
+    _stage[index].Begin(_frameResources[index], _frameCount, true);
 }
 
 // Called under the original presentation mutex only after actual SDK submission.
 // The next slot is not read, cleared, tagged, reset or waited on here.
 void XeFG_Dx12::AfterXeFGPresent(bool complete, double presentMs)
 {
+    _deferCounter.store(false, std::memory_order_relaxed);
     if (!_stageCandidate && !_stageGate.active && _framesToInterpolate != 3)
         return;
     ++_stageAttempts;
@@ -2361,6 +2364,8 @@ void XeFG_Dx12::AfterXeFGPresent(bool complete, double presentMs)
     auto& slot = _stage[index];
     try
     {
+        _stageHits += _slotHits[index];
+        _slotHits[index] = 0;
         const auto recycled = slot.Prepare(next);
         const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - begin).count();
@@ -2374,6 +2379,7 @@ void XeFG_Dx12::AfterXeFGPresent(bool complete, double presentMs)
         }
         _stageRecycled += recycled;
         ++_stagePrepared;
+        _deferCounter.store(true, std::memory_order_relaxed);
     }
     catch (const std::bad_alloc&)
     {
@@ -2622,10 +2628,9 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
     // One lookup under the existing slot lock. A second depth or velocity tag
     // must still fail. Re-tagging a slot keeps its own descriptor and copy.
     bool storageHit = false;
-    auto [slot, inserted] = _stage[fIndex].Insert(_frameResources[fIndex], type, _frameCount,
-                                                 _framesToInterpolate == 3 && !_generationOff, storageHit);
+    auto [slot, inserted] = _stage[fIndex].Insert(_frameResources[fIndex], type, _frameCount, true, storageHit);
     if (storageHit)
-        _stageHits.fetch_add(1, std::memory_order_relaxed);
+        ++_slotHits[fIndex];
     if (!inserted && (type == FG_ResourceType::Depth || type == FG_ResourceType::Velocity))
         return false;
     auto* fResource = &slot->second;
