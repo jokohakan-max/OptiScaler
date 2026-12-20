@@ -369,6 +369,8 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     HRESULT presentResult;
 
     auto willPresent = (Flags & DXGI_PRESENT_TEST) == 0;
+    DXGI_SWAP_CHAIN_DESC presentDesc {};
+    bool havePresentDesc = false;
 
     if (willPresent)
     {
@@ -393,8 +395,14 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
         LOG_DEBUG("SyncInterval: {}, Flags: {:X}, Frametime: {:0.3f} ms", SyncInterval, Flags, ftDelta);
 
         // Update swapchain info evey frame
-        if (isCurrent && pSwapChain->GetDesc(&State::Instance().currentSwapchainDesc) != S_OK)
-            LOG_WARN("Can't get swapchain desc!");
+        if (isCurrent)
+        {
+            havePresentDesc = pSwapChain->GetDesc(&presentDesc) == S_OK;
+            if (havePresentDesc)
+                State::Instance().currentSwapchainDesc = presentDesc;
+            else
+                LOG_WARN("Can't get swapchain desc!");
+        }
     }
 
     ID3D11Device* device = nullptr;
@@ -535,9 +543,10 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
             SyncInterval = 0;
 
             // This swapchain's flags, the global ones can belong to a released or another swapchain
-            DXGI_SWAP_CHAIN_DESC scDesc {};
-            bool allowTearing = pSwapChain->GetDesc(&scDesc) == S_OK &&
-                                (scDesc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0 && scDesc.Windowed;
+            if (!havePresentDesc)
+                havePresentDesc = pSwapChain->GetDesc(&presentDesc) == S_OK;
+            bool allowTearing = havePresentDesc &&
+                                (presentDesc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0 && presentDesc.Windowed;
 
             if (allowTearing)
             {

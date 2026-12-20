@@ -1980,6 +1980,30 @@ bool RitEnabled()
            !Config::Instance()->UESpoofIntelAtomics64.value_or_default() && !State::Instance().isShuttingDown;
 }
 
+// Under system RAM pressure do not make the allocator problem worse by
+// attaching new diagnostic lifetime records or querying allocation sizes.
+// Existing records continue to count down, and actual D3D12 calls are untouched.
+static std::atomic<uint64_t> ritPressureSkipped { 0 };
+static bool RitPressure()
+{
+    struct Sample { ULONGLONG until = 0; bool low = false; };
+    static thread_local Sample sample;
+    const auto now = GetTickCount64();
+    if (now >= sample.until)
+    {
+        MEMORYSTATUSEX memory {};
+        memory.dwLength = sizeof(memory);
+        if (GlobalMemoryStatusEx(&memory))
+        {
+            const uint64_t enter = (std::max)(768ull * 1024 * 1024, memory.ullTotalPhys / 20);
+            const uint64_t leave = (std::max)(1280ull * 1024 * 1024, memory.ullTotalPhys / 12);
+            sample.low = memory.ullAvailPhys < (sample.low ? leave : enter);
+        }
+        sample.until = now + 1000;
+    }
+    return sample.low;
+}
+
 bool RitDetailedEnabled()
 {
     return RitEnabled() && Config::Instance()->GTXLabRITDetailedHeaps.value_or_default();
@@ -2043,6 +2067,11 @@ void __stdcall RitDestroyed(void* data)
 void RitRegister(IUnknown* object, uint64_t bytes, size_t kind, D3D12_HEAP_TYPE heapType, const void* caller)
 {
     ritObserved.fetch_add(1, std::memory_order_relaxed);
+    if (RitPressure())
+    {
+        ritPressureSkipped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     if (!bytes || bytes == UINT64_MAX)
     {
         ritUnknown.fetch_add(1, std::memory_order_relaxed);
@@ -2098,6 +2127,15 @@ void RitCommitted(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* props, cons
     {
         ritObserved.fetch_add(1, std::memory_order_relaxed);
         ritSmall.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (RitPressure() || ritRecords.load(std::memory_order_relaxed) >= RitMaxRecords)
+    {
+        ritObserved.fetch_add(1, std::memory_order_relaxed);
+        if (RitPressure())
+            ritPressureSkipped.fetch_add(1, std::memory_order_relaxed);
+        else
+            ritCapped.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     const auto allocation = device->GetResourceAllocationInfo(0, 1, desc);
@@ -2217,6 +2255,11 @@ void RitRegisterPlaced(ID3D12Device* device, ID3D12Heap* heap, uint64_t offset,
 {
     if (!device || !heap || !desc || !object)
         return;
+    if (RitPressure())
+    {
+        ritPressureSkipped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     auto& r = RitDetails();
     Microsoft::WRL::ComPtr<IUnknown> identity;
     if (FAILED(heap->QueryInterface(IID_PPV_ARGS(identity.GetAddressOf()))))
@@ -2378,6 +2421,7 @@ void D3D12Hooks::ReportResourceIntelligence(uint64_t localBytes, uint64_t budget
              ritCapped.load(), localBytes / MiB, budgetBytes / MiB, nonlocalBytes / MiB);
     // Allocation estimates, not residency. Separate the game's growing heap
     // footprint from SDK and OptiScaler allocations without extra GPU calls.
+    LOG_INFO("GTXLab RIT memory-pressure skipped lifetime records: total={}", ritPressureSkipped.load());
     LOG_INFO("GTXLab RIT local allocation attribution: game_KiB={} fsr_KiB={} xefg_KiB={} opti_KiB={} runtime_KiB={} other_KiB={} headroom_KiB={}",
              defaultBySource[0] / 1024, defaultBySource[1] / 1024, defaultBySource[2] / 1024,
              defaultBySource[3] / 1024, defaultBySource[4] / 1024, defaultBySource[5] / 1024,
@@ -2459,7 +2503,7 @@ static HRESULT hkCreateHeap(ID3D12Device* device, const D3D12_HEAP_DESC* desc, R
     if (ritScope.outer && SUCCEEDED(result) && desc && heap && *heap && RitEnabled())
     {
         RitRegister(static_cast<IUnknown*>(*heap), desc->SizeInBytes, 4, desc->Properties.Type, caller);
-        if (RitDetailedEnabled())
+        if (RitDetailedEnabled() && !RitPressure())
             RitRegisterHeapDetail(static_cast<IUnknown*>(*heap), *desc, caller);
     }
     return result;
