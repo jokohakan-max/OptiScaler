@@ -277,10 +277,16 @@ API InputCommon::register_call(const InputContext& inputContext, IUnknown* pDevi
     // Ignore context that Opti creates
     if (!inputContext.localContext)
     {
+        // GTXLab 0.8X: avoid republishing unchanged device state for each marker.
         if (api != API::NotSelected)
-            input_api[static_cast<size_t>(inputContext.caller)] = api;
+        {
+            auto& registered = input_api[static_cast<size_t>(inputContext.caller)];
+            if (registered.load() != api)
+                registered = api;
+        }
 
-        avaliableInputs.set(inputContext.caller);
+        if (!avaliableInputs[inputContext.caller])
+            avaliableInputs.set(inputContext.caller);
     }
 
     return api;
@@ -603,7 +609,8 @@ bool InputCommon::update_low_latency_tech(IUnknown* pDevice, API api, std::optio
 
 void InputCommon::add_marker_to_report(const MarkerParams& marker_params)
 {
-    auto current_timestamp = Util::GetTimestamp() / 1000;
+    // One arrival timestamp for the driver fields and the marker in this report.
+    const auto current_timestamp = Util::GetTimestamp() / 1000;
     static auto last_sim_start = current_timestamp;
     static auto _2nd_last_sim_start = current_timestamp;
     auto current_report = &frame_reports[marker_params.frame_id % FRAME_REPORTS_BUFFER_SIZE];
@@ -626,26 +633,26 @@ void InputCommon::add_marker_to_report(const MarkerParams& marker_params)
     {
     case MarkerType::SIMULATION_START:
         _2nd_last_sim_start = last_sim_start;
-        last_sim_start = Util::GetTimestamp() / 1000;
+        last_sim_start = current_timestamp;
         current_report->simStartTime = last_sim_start;
         break;
     case MarkerType::SIMULATION_END:
-        current_report->simEndTime = Util::GetTimestamp() / 1000;
+        current_report->simEndTime = current_timestamp;
         break;
     case MarkerType::RENDERSUBMIT_START:
-        current_report->renderSubmitStartTime = Util::GetTimestamp() / 1000;
+        current_report->renderSubmitStartTime = current_timestamp;
         break;
     case MarkerType::RENDERSUBMIT_END:
-        current_report->renderSubmitEndTime = Util::GetTimestamp() / 1000;
+        current_report->renderSubmitEndTime = current_timestamp;
         break;
     case MarkerType::PRESENT_START:
-        current_report->presentStartTime = Util::GetTimestamp() / 1000;
+        current_report->presentStartTime = current_timestamp;
         break;
     case MarkerType::PRESENT_END:
-        current_report->presentEndTime = Util::GetTimestamp() / 1000;
+        current_report->presentEndTime = current_timestamp;
         break;
     case MarkerType::INPUT_SAMPLE:
-        current_report->inputSampleTime = Util::GetTimestamp() / 1000;
+        current_report->inputSampleTime = current_timestamp;
         break;
     default:
         break;
@@ -1186,9 +1193,14 @@ void InputCommon::fg_output_present(ID3D12CommandQueue* presentQueue, bool prese
                 old->Release();
         }
 
-        auto tech = currently_active_tech.load();
+        // GTXLab 0.8X: the shared XeLL route has no separate marker context.
+        // Keep queue tracking, but avoid taking an extra reference to the active
+        // output on both sides of every generated and real present in this case.
+        if (xefg_xell.load() == nullptr)
+            return;
 
-        if (xefg_xell.load() == nullptr || tech == nullptr)
+        auto tech = currently_active_tech.load();
+        if (tech == nullptr)
             return;
 
         uint64_t frame_id = 0;
@@ -1341,7 +1353,7 @@ void InputCommon::xefg_marker(void* xellContext, uint32_t frame_id, uint32_t mar
     auto index = marker - 80860000;
     xefg_marker_present = present_count + 1;
 
-    if (!seen[index].exchange(true))
+    if (!seen[index].load(std::memory_order_relaxed) && !seen[index].exchange(true))
         LOG_INFO("XeFG sends XeLL marker {} ({}), frame id {}", marker, magic_enum::enum_name(type), frame_id);
 
     LOG_TRACE_LOWLATENCY("XeFG {}: {}", magic_enum::enum_name(type), frame_id);

@@ -43,6 +43,14 @@ float UnitPackedLuma(float3 color)
     return max(Epsilon, dot(color, float3(0.2126f, 0.7152f, 0.0722f)));
 }
 
+// GTXLab 1.6. Share the three scaled luma coefficients across four
+// finite, unsigned RGB samples. Keep the exposure cap and black floor.
+// This changes FP32 rounding in the meter only, never the stored RGB.
+float ScaledPackedLuma(float3 color, float3 weights)
+{
+    return max(Epsilon, min(dot(color, weights), Fp16Max));
+}
+
 float BoundedLuma(uint2 pos, float4 color)
 {
     if (PassIndex >= 2)
@@ -98,13 +106,23 @@ float TileLogSum(uint2 pos)
             ClampedColor[pb] = float4(cb.rgb, 1.0f);
             ClampedColor[pc] = float4(cc.rgb, 1.0f);
             ClampedColor[pd] = float4(cd.rgb, 1.0f);
-            // Uniform per dispatch. The bit test is exact; never use a
-            // tolerance or move a non-unit scale across the dot product.
+            // Uniform per dispatch. The bit test is exact; keep the
+            // unit path separate from scaled-weight metering.
             [branch]
             if (asuint(PreExposure) == 0x3F800000u)
             {
                 return log((UnitPackedLuma(ca.rgb) * UnitPackedLuma(cb.rgb)) *
                            (UnitPackedLuma(cc.rgb) * UnitPackedLuma(cd.rgb)));
+            }
+            // Limit reassociation to ordinary positive scales. For this
+            // interval even the smallest nonzero packed input times the
+            // smallest weight stays normal, and the largest dot is finite.
+            [branch]
+            if (PreExposure >= 1.52587890625e-5f && PreExposure <= 65536.0f)
+            {
+                const float3 weights = float3(0.2126f, 0.7152f, 0.0722f) / PreExposure;
+                return log((ScaledPackedLuma(ca.rgb, weights) * ScaledPackedLuma(cb.rgb, weights)) *
+                           (ScaledPackedLuma(cc.rgb, weights) * ScaledPackedLuma(cd.rgb, weights)));
             }
             // GTXLab 1.4: all 12 unsigned bit patterns passed the finite
             // threshold above. Negative values have the sign bit set, so

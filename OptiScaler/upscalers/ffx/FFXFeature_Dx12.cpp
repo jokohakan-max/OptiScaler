@@ -593,6 +593,8 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                 const auto aeScale = params.preExposure > 0.0f ? params.preExposure : 1.0f;
                 LOG_INFO("GTXLab fused exposure first dispatch: handle={} unit_scale={}",
                          Handle()->Id, aeScale == 1.0f);
+                LOG_INFO("GTXLab V1.6 exposure first dispatch: scaled_weights_eligible={}",
+                         aeScale != 1.0f && aeScale >= 1.52587890625e-5f && aeScale <= 65536.0f);
             }
             _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
