@@ -8,6 +8,7 @@
 #include "shaders/depth_invert/DI_Dx12.h"
 #include "XeFG_DynamicMFG.h"
 #include "GTXLabCamera.h"
+#include "GTXLabOverlap.h"
 #include "GTXLabReplayGuard.h"
 
 #include <atomic>
@@ -125,6 +126,14 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     xefg_swapchain_d3d12_resource_data_t GetResourceData(FG_ResourceType type, Dx12Resource* fResource);
 
     bool Dispatch();
+
+    GTXLabOverlap::Slot<FG_ResourceType, Dx12Resource> _stage[BUFFER_COUNT];
+    GTXLabOverlap::Gate _stageGate {};
+    bool _stageCandidate = false;
+    unsigned _stageAttempts = 0, _stagePrepared = 0, _stageRecycled = 0, _stagePeakUs = 0;
+    std::atomic<unsigned> _stageHits { 0 };
+    void ClearFrameStorage(int index) override final;
+    void AfterXeFGPresent(bool complete, double presentMs) override final;
 
   protected:
     void ReleaseObjects() override final;

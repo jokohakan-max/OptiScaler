@@ -106,6 +106,7 @@ class IFGFeature_Dx12 : public virtual IFGFeature
                       D3D12_RESOURCE_STATES sourceState);
 
     void NewFrame() override final;
+    virtual void ClearFrameStorage(int index) { _frameResources[index].clear(); }
     bool WillFlip(const Dx12Resource* resource) const;
     void FlipResource(Dx12Resource* resource, int fIndex);
 
@@ -161,6 +162,7 @@ class IFGFeature_Dx12 : public virtual IFGFeature
     LockedDx12Resource GetResource(FG_ResourceType type, int index = -1);
     bool GetResourceCopy(FG_ResourceType type, D3D12_RESOURCE_STATES bufferState, ID3D12Resource* output);
     ID3D12CommandQueue* GetCommandQueue();
+    virtual void AfterXeFGPresent(bool complete, double presentMs) {}
 
     bool HasResource(FG_ResourceType type, int index = -1) override final;
 

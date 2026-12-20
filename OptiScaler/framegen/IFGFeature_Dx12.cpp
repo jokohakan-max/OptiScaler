@@ -379,7 +379,7 @@ void IFGFeature_Dx12::NewFrame()
 
     LOG_DEBUG("_frameCount: {}, fIndex: {}", _frameCount, fIndex);
 
-    _frameResources[fIndex].clear();
+    ClearFrameStorage(fIndex);
     _lastFGFramePresentId = _fgFramePresentId;
 }
 

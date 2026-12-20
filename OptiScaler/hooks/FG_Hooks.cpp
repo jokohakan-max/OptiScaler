@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "FG_Hooks.h"
+#include <filesystem>
+#include <optional>
 #include <Config.h>
 
 #include <framegen/ffx/FSRFG_Dx12.h>
@@ -1676,6 +1678,29 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
 
     IFGFeature* fg = state.currentFG;
 
+    // Defer only a copied scalar. All timing queries, ownership and detailed
+    // GPU reads stay at their original sites. Never move SDK work to a worker.
+    std::optional<double> stagedTime;
+    const auto publishTime = [&state](double value) {
+        std::scoped_lock lock(state.frameTimeMutex);
+        state.upscaleTimes.push_back(value);
+        state.upscaleTimes.pop_front();
+    };
+    const auto allowStaging = []() {
+        static const bool allowed = []() {
+            std::error_code ec;
+            const auto flag = Util::ExePath().parent_path() / L"GTXLab-Disable-Overlap.txt";
+            return !std::filesystem::exists(flag, ec) && !ec;
+        }();
+        return allowed;
+    };
+    const bool stagePath = willPresent && state.activeFgOutput == FGOutput::XeFG &&
+                           state.activeFgInput == FGInput::DLSSG && state.gameName == "Starfield" &&
+                           state.swapchainInteropApi == SwapchainInteropApi::None &&
+                           This == state.currentFGSwapchain && !config->FGXeFGDynamicMFG.value_or_default() &&
+                           config->FGUseMutexForSwapchain.value_or_default() &&
+                           config->GTXLabXeFGTemporalGuard.value_or_default() && allowStaging();
+
     if (fg != nullptr && willPresent && fg->IsActive() && !fg->IsPaused())
     {
         if (auto currentFeature = State::Instance().currentFeature; currentFeature != nullptr)
@@ -1712,10 +1737,11 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
                 // filter out possibly wrong measured high values
                 if (upscalerTime < 100.0)
                 {
-                    State::Instance().frameTimeMutex.lock();
-                    State::Instance().upscaleTimes.push_back(upscalerTime);
-                    State::Instance().upscaleTimes.pop_front();
-                    State::Instance().frameTimeMutex.unlock();
+                    if (stagePath && fg->GetInterpolatedFrameCount() == 3 && fg->IsGenerating() &&
+                        !state.fgChanged && !state.scChanged && !state.GtxUpscalerTransitionPending())
+                        stagedTime = upscalerTime;
+                    else
+                        publishTime(upscalerTime);
                 }
             }
         }
@@ -1852,6 +1878,7 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
     if (gameQueue != nullptr)
         InputCommon::fg_game_present(gameQueue, true, frameMultiplier);
 
+    bool completeBatch = false;
     // How many frames XeFG sends to its presenter for the batch it marked in this present
     if (xefgContext != nullptr && XeFGProxy::GetLastPresentStatus() != nullptr)
     {
@@ -1861,6 +1888,8 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
             XEFG_SWAPCHAIN_RESULT_SUCCESS)
         {
             InputCommon::xefg_present_status(xefgFrameId, status.framesPresented);
+            completeBatch = status.framesPresented == 4 && status.isFrameGenEnabled &&
+                            status.frameGenResult == XEFG_SWAPCHAIN_RESULT_SUCCESS;
         }
     }
 
@@ -1922,9 +1951,19 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
 
     if (mutexUsed && fg != nullptr)
     {
+        if (stagePath && !state.isShuttingDown && state.currentFG && state.currentFG == fg &&
+            state.activeFgOutput == FGOutput::XeFG && state.currentFGSwapchain == This)
+        {
+            state.currentFG->AfterXeFGPresent(completeBatch && result == S_OK && frameMultiplier == 4 &&
+                                              !state.fgChanged && !state.scChanged && !state.GtxUpscalerTransitionPending(),
+                                              state.lastFGPresentMs);
+        }
         LOG_TRACE("Releasing FG->Mutex: {}", fg->Mutex.getOwner());
         fg->Mutex.unlockThis(2);
     }
+
+    if (stagedTime)
+        publishTime(*stagedTime);
 
     LOG_DEBUG("Present finished");
 
