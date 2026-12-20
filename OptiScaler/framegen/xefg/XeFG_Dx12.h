@@ -103,6 +103,22 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     unsigned _gameDeltaCount = 0;
     void ReportFrameTiming(double gameMs, double optiMs, float selectedMs, int source, bool fallback);
 
+    // Recorded on the dispatch thread only. No wait, event or pacing operation.
+    struct DirectSample
+    {
+        ID3D12Fence* fence = nullptr;
+        ID3D12CommandQueue* source = nullptr; // comparison only
+        UINT64 value = 0, frame = 0;
+        unsigned phase = 0;
+        bool disabled = false;
+        struct Counts
+        {
+            unsigned issued = 0, done = 0, pending = 0, skipped = 0, errors = 0;
+            UINT64 us = 0, peak = 0;
+        } counts;
+    } _direct;
+    void SampleDirect(bool eligible, UINT64 frame);
+
     // Dynamic MFG
     XeFG_DynamicMFG _dynamic;
     GTXLabCamera::Direction _submittedForward {};

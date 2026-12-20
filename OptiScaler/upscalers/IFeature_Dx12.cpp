@@ -1,6 +1,7 @@
 #include <pch.h>
 
 #include <functional>
+#include <optional>
 #include <vector>
 #include <array>
 #include <span>
@@ -513,10 +514,15 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     // Order is important as that's the order of shader dispatch
     // At most five passes: scaling, sharpening, magnifier, subrect placement and padding crop.
     // Keep pass storage on the stack rather than growing a heap vector on every evaluation.
-    std::array<ShaderPass, 5> pipelineStorage {};
+    std::optional<std::array<ShaderPass, 5>> pipelineStorage;
     bool pairedTiming = false;
     size_t passCount = 0;
-    auto addPass = [&](ShaderPass pass) { pipelineStorage[passCount++] = std::move(pass); };
+    auto addPass = [&](ShaderPass pass)
+    {
+        if (!pipelineStorage)
+            pipelineStorage.emplace();
+        (*pipelineStorage)[passCount++] = std::move(pass);
+    };
 
     if (useOutputScaling)
     {
@@ -631,14 +637,22 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
         return true;
     };
 
-    if (useRcas)
-        addPass({ std::cref(setupRcas), std::cref(dispatchRcas) });
-
     // Create on demand if the user enables the magnifier after initialization.
     if (Magnifier == nullptr && Config::Instance()->MagnifierEnabled.value_or_default())
         Magnifier = std::make_unique<Magnifier_Dx12>("Magnifier", Device);
 
-    if (Magnifier != nullptr && Magnifier->ShouldRun())
+    // GTXLab V1.9: the single sharpening pass needs neither a generic
+    // callback chain nor five pairs of std::function objects. Keep the same
+    // lambdas, resource states and timer split as the general path.
+    const bool magnify = Magnifier != nullptr && Magnifier->ShouldRun();
+    const bool needsPlacement = paramOutput && PlacesOutput(outputRect, passCount != 0 || useRcas || magnify) &&
+                                CheckSubrect(SubrectSlot::Output, outputRect, paramOutput);
+    const bool directRcas = upscaler == Upscaler::FFX && useRcas && !useOutputScaling && !magnify &&
+                            !needsPlacement && !padded;
+    if (useRcas && !directRcas)
+        addPass({ std::cref(setupRcas), std::cref(dispatchRcas) });
+
+    if (magnify)
     {
         addPass(
             { // Setup
@@ -670,8 +684,7 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
 
     bool placeOutput = false;
 
-    if (paramOutput && PlacesOutput(outputRect, passCount != 0) &&
-        CheckSubrect(SubrectSlot::Output, outputRect, paramOutput))
+    if (needsPlacement)
     {
         // By value, the lambdas run after this scope
         RC_Dx12* copy = SubrectCopy[(size_t) SubrectSlot::Output].get();
@@ -729,7 +742,9 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
                              } });
     }
 
-    std::span<ShaderPass> pipeline(pipelineStorage.data(), passCount);
+    std::span<ShaderPass> pipeline;
+    if (pipelineStorage)
+        pipeline = std::span<ShaderPass>(pipelineStorage->data(), passCount);
 
     // RCAS setup and DLSS zero the game's sharpness, restored after EvaluateInternal
     float originalSharpness = 0.0f;
@@ -737,7 +752,8 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
         InParameters->Get(NVSDK_NGX_Parameter_Sharpness, &originalSharpness) == NVSDK_NGX_Result_Success;
 
     // Iterate BACKWARDS to establish where each shader needs to pull its input from
-    ID3D12Resource* currentTarget = paramOutput;
+    ID3D12Resource* directInput = directRcas ? setupRcas(paramOutput) : nullptr;
+    ID3D12Resource* currentTarget = directInput ? directInput : paramOutput;
     for (auto it = pipeline.rbegin(); it != pipeline.rend(); ++it)
     {
         ID3D12Resource* requiredInput = it->Setup(currentTarget);
@@ -773,8 +789,7 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
 
     // The common FFX -> sharpening path has just one post-pass. Keep its
     // transition inside stage two and resolve all timestamps after that pass.
-    pairedTiming = evalResult && upscaler == Upscaler::FFX && useRcas && pipeline.size() == 1 &&
-                   pipeline[0].inputBuffer && pipeline[0].outputBuffer;
+    pairedTiming = evalResult && directInput && paramOutput;
     if (pairedTiming)
         UpscalerTime->Split(InCommandList);
     else
@@ -797,14 +812,23 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
         return false;
     }
 
+    if (pairedTiming)
+    {
+        const bool dispatched = dispatchRcas(directInput, paramOutput);
+        UpscalerTime->End(InCommandList);
+        if (!dispatched)
+        {
+            RestoreBarriers(InCommandList);
+            return true;
+        }
+    }
+
     // Iterate FORWARDS to execute the shaders in the defined order
     for (auto& pass : pipeline)
     {
         if (pass.inputBuffer && pass.outputBuffer)
         {
             const auto dispatched = pass.Dispatch(pass.inputBuffer, pass.outputBuffer);
-            if (pairedTiming)
-                UpscalerTime->End(InCommandList);
             if (!dispatched)
             {
                 RestoreBarriers(InCommandList);

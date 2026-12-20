@@ -1361,6 +1361,84 @@ bool XeFG_Dx12::TryPerformanceRecovery()
     return true;
 }
 
+// Autopilot recording only. Sample the direct queue before the SDK present.
+// Completion at the following dispatch does not measure total GPU duration,
+// hardware queue depth or the time spent inside XeFG.
+void XeFG_Dx12::SampleDirect(bool eligible, UINT64 frame)
+{
+    static const bool enabled = [] {
+        wchar_t option[2] {};
+        return GetEnvironmentVariableW(L"GTXLAB_DIRECT_SAMPLE", option, 2) == 1 && option[0] == L'1';
+    }();
+    auto& probe = _direct;
+    if (!enabled || probe.disabled)
+        return;
+    auto* queue = _gameCommandQueue;
+    auto& counts = probe.counts;
+    if (probe.frame)
+    {
+        if (!eligible || !queue || probe.source != queue || frame != probe.frame + 1 ||
+            !(_presentIntervalMs > 0 && _presentIntervalMs < 250))
+            ++counts.skipped;
+        else
+        {
+            const auto completed = probe.fence->GetCompletedValue();
+            if (completed == UINT64_MAX)
+            {
+                ++counts.errors;
+                probe.disabled = true;
+            }
+            else if (completed >= probe.value)
+                ++counts.done;
+            else
+                ++counts.pending;
+        }
+        probe.frame = 0;
+    }
+    if (probe.disabled || !eligible || !frame || !queue || (++probe.phase & 7u))
+        return;
+    if (!probe.fence)
+    {
+        Microsoft::WRL::ComPtr<ID3D12Device> device;
+        if (queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT ||
+            FAILED(queue->GetDevice(IID_PPV_ARGS(device.GetAddressOf()))) || !device ||
+            FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&probe.fence))) || !probe.fence)
+        {
+            ++counts.errors;
+            probe.disabled = true;
+            return;
+        }
+        probe.source = queue;
+    }
+    if (probe.source != queue)
+    {
+        ++counts.skipped;
+        probe.disabled = true;
+        return;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = queue->Signal(probe.fence, ++probe.value);
+    const auto us = static_cast<UINT64>(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - start).count());
+    counts.us += us;
+    counts.peak = std::max(counts.peak, us);
+    if (FAILED(result))
+    {
+        ++counts.errors;
+        probe.disabled = true;
+        return;
+    }
+    ++counts.issued;
+    probe.frame = frame;
+    // Stop submitting markers if Signal itself is unusually expensive.
+    if (us >= 1000)
+    {
+        ++counts.skipped;
+        probe.frame = 0;
+        probe.disabled = true;
+    }
+}
+
 void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs, int source, bool fallback)
 {
     const auto now = GetTickCount64();
@@ -1422,6 +1500,14 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
              Config::Instance()->FGXeFGTargetAsCapDMFG.value_or_default(),
              State::Instance().xefgDynamicCapFps, State::Instance().lastFGPresentMs,
              InputCommon::peek_sleep_ms(), _framesToInterpolate);
+    auto& probeStats = _direct.counts;
+    if (probeStats.issued || probeStats.done || probeStats.pending || probeStats.skipped || probeStats.errors)
+    {
+        LOG_INFO("GTXLab direct probe: issued={} next_done={} next_pending={} skipped={} errors={} signal_us={} peak_us={}",
+                 probeStats.issued, probeStats.done, probeStats.pending, probeStats.skipped, probeStats.errors,
+                 probeStats.us, probeStats.peak);
+        probeStats = {};
+    }
     if (_stageAttempts)
     {
         LOG_INFO("GTXLab XeFG overlap: attempts={} prepared={} hits={} recycled={} fallback={} rollbacks={} peak_us={}",
@@ -2032,6 +2118,7 @@ bool XeFG_Dx12::Dispatch()
                           !cfg.FGXeFGDynamicMFG.value_or_default() && !state.GtxUpscalerTransitionPending() &&
                           !_recoveryRequested && !_restartRequest.issued && !state.scChanged && !state.fgChanged &&
                           _recoveryOverBytes == 0 && willDispatchFrame == _frameCount;
+        SampleDirect(_stageCandidate, willDispatchFrame);
         _lastSubmittedInput = willDispatchFrame;
     }
 
@@ -2154,6 +2241,8 @@ void XeFG_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgConstants)
 
 void XeFG_Dx12::ReleaseObjects()
 {
+    DeferredRelease::Release(_direct.fence);
+    _direct = {};
     _stageCandidate = false;
     _deferCounter.store(false, std::memory_order_relaxed);
     _stageGate.Stop(8);

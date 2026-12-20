@@ -389,11 +389,37 @@ static CommandListState* GetCmdListState(ID3D12GraphicsCommandList* commandList,
     return lastState;
 }
 
+// Immutable layouts only. Reusing even the same COM address invalidates
+// all readers when publication completes. Do not cache misses or any GPU
+// object. Limit retained layout metadata to eight entries per thread.
+static std::atomic<uint64_t> s_layoutGeneration { 1 };
+
 static std::shared_ptr<const RootSigLayout> GetRootSigLayout(ID3D12RootSignature* rootSignature)
 {
-    std::shared_lock<std::shared_mutex> lock(s_rootSigLayoutsMutex);
-    auto it = s_rootSigLayouts.find(rootSignature);
-    return (it != s_rootSigLayouts.end()) ? it->second : nullptr;
+    struct Entry
+    {
+        uintptr_t key = 0;
+        uint64_t generation = 0;
+        std::shared_ptr<const RootSigLayout> layout;
+    };
+    static thread_local Entry cache[8];
+    const auto key = reinterpret_cast<uintptr_t>(rootSignature);
+    auto& entry = cache[((key >> 5) ^ (key >> 12)) & 7u];
+    auto generation = s_layoutGeneration.load(std::memory_order_acquire);
+    if (entry.generation == generation && entry.key == key && entry.layout)
+        return entry.layout;
+
+    std::shared_ptr<const RootSigLayout> layout;
+    {
+        std::shared_lock<std::shared_mutex> lock(s_rootSigLayoutsMutex);
+        auto it = s_rootSigLayouts.find(rootSignature);
+        if (it == s_rootSigLayouts.end() || !it->second)
+            return nullptr;
+        layout = it->second;
+        generation = s_layoutGeneration.load(std::memory_order_relaxed);
+    }
+    entry = { key, generation, layout };
+    return layout;
 }
 
 // Kept for external users
@@ -457,6 +483,7 @@ static void TrackCreatedRootSignature(ID3D12RootSignature* rootSignature,
         auto layout = BuildRootSigLayout(desc);
         std::unique_lock<std::shared_mutex> lock(s_rootSigLayoutsMutex);
         s_rootSigLayouts.insert_or_assign(rootSignature, std::move(layout));
+        s_layoutGeneration.fetch_add(1, std::memory_order_release);
     }
 
     if (trackHudfix)

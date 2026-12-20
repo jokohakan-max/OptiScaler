@@ -289,16 +289,20 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     if (InParameters->Get("FSR.reactive", &paramReactiveMask) != NVSDK_NGX_Result_Success)
         InParameters->Get("FSR.reactive", (void**) &paramReactiveMask);
 
+    // GTXLab V1.9: a valid native mask wins unconditionally. Query the
+    // NGX bias mask only when it can participate in the dispatch. Preserve
+    // single validation for aliases, including a rejected integer mask.
+    auto* rawReactive = paramReactiveMask;
+    paramReactiveMask = MaskInput(rawReactive);
     ID3D12Resource* paramReactiveMask2 = nullptr;
-    if (InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, &paramReactiveMask2) !=
-        NVSDK_NGX_Result_Success)
-        InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, (void**) &paramReactiveMask2);
+    if (!paramReactiveMask)
+    {
+        if (InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, &paramReactiveMask2) !=
+            NVSDK_NGX_Result_Success)
+            InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, (void**) &paramReactiveMask2);
 
-    // Integer masks can't be read as float, like the game didn't pass them
-    // FFX inputs can alias the reactive and bias masks. Validate the resource once.
-    const bool sharedMask = paramReactiveMask == paramReactiveMask2;
-    paramReactiveMask = MaskInput(paramReactiveMask);
-    paramReactiveMask2 = sharedMask ? paramReactiveMask : MaskInput(paramReactiveMask2);
+        paramReactiveMask2 = rawReactive == paramReactiveMask2 ? nullptr : MaskInput(paramReactiveMask2);
+    }
 
     if (!cfg.DisableReactiveMask.value_or(paramReactiveMask == nullptr &&
                                                           paramReactiveMask2 == nullptr))
