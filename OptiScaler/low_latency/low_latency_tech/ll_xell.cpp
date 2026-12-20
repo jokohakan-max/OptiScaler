@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "ll_xell.h"
+#include "../../GTXLabWaitOverlap.h"
 
 #include <Util.h>
 #include <magic_enum.hpp>
@@ -41,6 +42,7 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
     struct SleepStats
     {
         ULONGLONG reportMs = GetTickCount64();
+        GTXLabWaitOverlap::Stats overlap;
         unsigned calls = 0;
         unsigned timed = 0, invalid = 0, inferredGaps = 0;
         uint32_t previousId = 0;
@@ -155,6 +157,11 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
             stats.previousId = 0;
 
         const bool sample = eligible && (++phase & 7u) == 0;
+        // Take at most one available recording marker per eligible call.
+        // Keep COM work and both fence probes outside the SDK wall clock.
+        GTXLabWaitOverlap::Sample overlap;
+        if (eligible)
+            overlap.Begin(stats.overlap);
         GtxSdkSample before, after;
         const bool measured = sample && before.read();
         const auto start = std::chrono::steady_clock::now();
@@ -174,6 +181,7 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
             else
                 ++stats.invalid;
         }
+        overlap.End(stats.overlap, result == XELL_RESULT_SUCCESS, elapsed);
         ++stats.calls;
         if (intervalUs == 0)
         {
@@ -239,6 +247,11 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         LOG_INFO("GTXLab XeLL wait attribution: thread={} zero_calls={} zero_total_ms={:.3f} nonzero_calls={} nonzero_total_ms={:.3f} window_ms={}",
                  GetCurrentThreadId(), stats.zeroIntervalCalls, stats.zeroIntervalMs,
                  stats.cappedCalls, stats.cappedMs, now - stats.reportMs);
+        const auto& overlap = stats.overlap;
+        if (overlap.ready || overlap.during || overlap.pending || overlap.rejected)
+            LOG_INFO("GTXLab wait overlap: thread={} ready_before={} reached_during={} pending_after={} rejected={} during_ms={:.3f} pending_ms={:.3f}",
+                     GetCurrentThreadId(), overlap.ready, overlap.during, overlap.pending, overlap.rejected,
+                     overlap.duringMs, overlap.pendingMs);
         if (stats.timed || stats.invalid || stats.inferredGaps)
             LOG_INFO("GTXLab V1.7 XeLL sync: thread={} timed={} wall_ms={:.3f} cpu_ms={:.3f} cycles={} invalid={} inferred_gaps={}",
                      GetCurrentThreadId(), stats.timed, stats.wallMs, stats.cpuTicks / 10000.0, stats.cycles,
@@ -462,7 +475,8 @@ void XeLL::set_async_marker(IUnknown* pCommandQueue, const MarkerParams& marker_
 void XeLL::sleep(std::optional<uint32_t> frame_id)
 {
     const bool inferred = !frame_id.has_value();
-    const auto requested = frame_id.value_or(static_cast<uint32_t>(simulation_start_last_id.load() + 1));
+    // value_or evaluates its fallback even for explicit tokens.
+    const auto requested = inferred ? static_cast<uint32_t>(simulation_start_last_id.load() + 1) : *frame_id;
     sleep_last_id.store(requested);
     xell_sleep(requested, false, inferred);
 }

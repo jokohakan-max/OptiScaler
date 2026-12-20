@@ -133,6 +133,10 @@ class IFeature_Dx12 : public virtual IFeature
     void ForwardBarrier(ID3D12GraphicsCommandList* InCommandList, ID3D12Resource* InResource,
                         D3D12_RESOURCE_STATES InBeforeState, D3D12_RESOURCE_STATES InAfterState);
 
+    // Consecutive transitions with no command between them.
+    void ForwardMotionDepth(ID3D12GraphicsCommandList* list, ID3D12Resource* motion, D3D12_RESOURCE_STATES motionState,
+                            ID3D12Resource* depth, D3D12_RESOURCE_STATES depthState);
+
     // Warns once when the subrect doesn't fit the resource, logs it once and creates its copy shader
     bool CheckSubrect(SubrectSlot InSlot, const Subrect& InRect, ID3D12Resource* InResource);
 

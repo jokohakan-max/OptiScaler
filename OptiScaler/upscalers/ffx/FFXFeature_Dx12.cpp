@@ -75,8 +75,8 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     else if (cfg.FsrNonLinearSRGB.value_or_default())
         params.flags |= FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
 
-    InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &params.jitterOffset.x);
-    InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_Y, &params.jitterOffset.y);
+    const auto jitterX = InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &params.jitterOffset.x);
+    const auto jitterY = InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_Y, &params.jitterOffset.y);
 
     params.enableSharpening = _sharpness > 0.0f;
     params.sharpness = _sharpness;
@@ -97,7 +97,9 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     InParameters->Get(NVSDK_NGX_Parameter_Reset, &reset);
     params.reset = (reset == 1);
 
-    GetRenderResolution(InParameters, &params.renderSize.width, &params.renderSize.height);
+    const std::pair<float, float> offset { params.jitterOffset.x, params.jitterOffset.y };
+    const bool haveJitter = jitterX == NVSDK_NGX_Result_Success && jitterY == NVSDK_NGX_Result_Success;
+    GetRenderResolution(InParameters, &params.renderSize.width, &params.renderSize.height, haveJitter ? &offset : nullptr);
 
     if (_loggedRenderWidth != params.renderSize.width || _loggedRenderHeight != params.renderSize.height)
     {
@@ -165,6 +167,13 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     }
 
     ID3D12Resource* paramVelocity = nullptr;
+    constexpr auto computeRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    auto pendingMotion = computeRead;
+    const auto flushMotion = [&]()
+    {
+        if (pendingMotion != computeRead)
+            ForwardBarrier(InCommandList, paramVelocity, pendingMotion, computeRead);
+    };
     if (InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, &paramVelocity) != NVSDK_NGX_Result_Success)
         InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, (void**) &paramVelocity);
 
@@ -181,8 +190,13 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
         if (std::optional<int32_t> barrier = cfg.MVResourceBarrier; barrier.has_value())
         {
-            ForwardBarrier(InCommandList, paramVelocity, (D3D12_RESOURCE_STATES) barrier.value(),
-                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            // With no offset there is no crop to dispatch. Only CPU
+            // parameter/descriptor reads remain before the depth transition.
+            const auto before = static_cast<D3D12_RESOURCE_STATES>(barrier.value());
+            if (GetSubrect(SubrectSlot::MV).HasOffset())
+                ForwardBarrier(InCommandList, paramVelocity, before, computeRead);
+            else
+                pendingMotion = before;
         }
         else if (State::Instance().NVNGX_Engine == NVSDK_NGX_ENGINE_TYPE_UNREAL ||
                  State::Instance().gameQuirks & GameQuirk::ForceUnrealEngine)
@@ -192,7 +206,8 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
 
-        paramVelocity = SubrectInput(InCommandList, paramVelocity, SubrectSlot::MV);
+        if (pendingMotion == computeRead)
+            paramVelocity = SubrectInput(InCommandList, paramVelocity, SubrectSlot::MV);
         params.motionVectors = ffxApiGetResourceDX12(paramVelocity, FFX_API_RESOURCE_STATE_COMPUTE_READ);
     }
     else
@@ -220,6 +235,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     }
     else
     {
+        flushMotion();
         LOG_ERROR("Output not exist!!");
         return false;
     }
@@ -240,14 +256,22 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         LOG_DEBUG("Depth exist..");
 
         if (std::optional<int32_t> barrier = cfg.DepthResourceBarrier; barrier.has_value())
-            ForwardBarrier(InCommandList, paramDepth, (D3D12_RESOURCE_STATES) barrier.value(),
-                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        {
+            const auto before = static_cast<D3D12_RESOURCE_STATES>(barrier.value());
+            if (pendingMotion != computeRead)
+                ForwardMotionDepth(InCommandList, paramVelocity, pendingMotion, paramDepth, before);
+            else
+                ForwardBarrier(InCommandList, paramDepth, before, computeRead);
+        }
+        else
+            flushMotion();
 
         paramDepth = SubrectInput(InCommandList, paramDepth, SubrectSlot::Depth);
         params.depth = ffxApiGetResourceDX12(paramDepth, FFX_API_RESOURCE_STATE_COMPUTE_READ);
     }
     else
     {
+        flushMotion();
         LOG_ERROR("Depth not exist!!");
 
         if (LowResMV())
@@ -588,6 +612,9 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                 _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 if (!_colorClamp->Dispatch(InCommandList, fusedClampSource, false))
                     return false;
+                // Successful fused dispatch already transitions the clamp and
+                // updates its owner. Only this standalone fallback needs it.
+                _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             }
             else if (!_firstDispatchLogged)
             {
@@ -600,7 +627,6 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                 LOG_INFO("GTXLab V1.6 exposure first dispatch: scaled_weights_eligible={}",
                          aeScale != 1.0f && aeScale >= 1.52587890625e-5f && aeScale <= 65536.0f);
             }
-            _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
         if (!exposureReady)
             exposureReady = _autoExposure->Dispatch(InCommandList, paramColor, params.renderSize.width,
@@ -767,7 +793,8 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
     // Only fixed, origin-aligned render regions with our own exposure pass are eligible.
     // Preserve the input's actual pixel values, format conversion, renderSize and upscaleSize.
     // The entire compact destination is written; no uninitialized padding is exposed to the SDK.
-    const bool compact = cfg.GTXLabCompactColorClamp.value_or_default() && _customAutoExposure &&
+    const bool compact = (renderWidth < sourceDesc.Width || renderHeight < sourceDesc.Height) &&
+                         cfg.GTXLabCompactColorClamp.value_or_default() && _customAutoExposure &&
                          !DynamicResolution() && !cfg.FsrDebugView.value_or_default() &&
                          !cfg.OutputScalingEnabled.value_or_default() &&
                          !cfg.FsrNonLinearColorSpace.value_or_default() &&
@@ -777,8 +804,7 @@ ID3D12Resource* FFXFeatureDx12::ClampColorInput(ID3D12GraphicsCommandList* InCom
                          sourceDesc.DepthOrArraySize == 1 && sourceDesc.SampleDesc.Count == 1 &&
                          renderWidth != 0 && renderHeight != 0 && renderWidth % 16 == 0 && renderHeight % 16 == 0 &&
                          renderWidth <= sourceDesc.Width && renderHeight <= sourceDesc.Height &&
-                         renderWidth <= _contextDesc.maxRenderSize.width && renderHeight <= _contextDesc.maxRenderSize.height &&
-                         (renderWidth < sourceDesc.Width || renderHeight < sourceDesc.Height);
+                         renderWidth <= _contextDesc.maxRenderSize.width && renderHeight <= _contextDesc.maxRenderSize.height;
 
     // Packing is only safe for the existing full-frame fused path. This excludes
     // dynamic resolution, subrects, other input formats and the standalone shader.

@@ -25,11 +25,11 @@ void Sl_Inputs::CheckForFrame(IFGFeature* fg, uint32_t frameId)
 {
     std::scoped_lock lock(_frameBoundaryMutex);
 
-    const bool presentMarked = _isFrameFinished && _lastPresentFrameId == _currentFrameId;
-    const bool fgDispatched =
-        fg->IsActive() && !fg->IsPaused() && fg->IsDispatched() && fg->FrameCount() == _currentFrameId;
-
-    if ((presentMarked || fgDispatched) && frameId == 0 && _currentFrameId != 0)
+    // Explicit tokens start a frame by id alone. Do not poll the output's
+    // dispatch state for every tokened tag or for an already marked present.
+    if (frameId == 0 && _currentFrameId != 0 &&
+        ((_isFrameFinished && _lastPresentFrameId == _currentFrameId) ||
+         (fg->IsActive() && !fg->IsPaused() && fg->IsDispatched() && fg->FrameCount() == _currentFrameId)))
     {
         LOG_DEBUG("1> CheckForFrame: frameId={}, currentFrameId={}, lastPresentFrameId={}, isFrameFinished={}", frameId,
                   _currentFrameId, _lastPresentFrameId, _isFrameFinished);

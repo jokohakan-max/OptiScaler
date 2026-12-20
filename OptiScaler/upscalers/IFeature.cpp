@@ -239,7 +239,7 @@ bool IFeature::SetInitParameters(NVSDK_NGX_Parameter* InParameters)
 }
 
 void IFeature::GetRenderResolution(const NVSDK_NGX_Parameter* InParameters, unsigned int* OutWidth,
-                                   unsigned int* OutHeight)
+                                   unsigned int* OutHeight, const std::pair<float, float>* sampledJitter)
 {
     if (InParameters->Get(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, OutWidth) !=
             NVSDK_NGX_Result_Success ||
@@ -306,10 +306,16 @@ void IFeature::GetRenderResolution(const NVSDK_NGX_Parameter* InParameters, unsi
     //	InParameters->Set(NVSDK_NGX_Parameter_SuperSampling_ScaleFactor, 1.0f);
     // }
 
+    if (_jitterInfo.size() >= 350)
+        return;
+
+    // Reuse both successful reads from this dispatch only. Missing values
+    // and other backends retain the original two-key observation path.
     JitterInfo ji {};
-    if (_jitterInfo.size() < 350 &&
-        InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &ji.x) == NVSDK_NGX_Result_Success &&
-        InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_Y, &ji.y) == NVSDK_NGX_Result_Success)
+    if (sampledJitter)
+        _jitterInfo.insert(*sampledJitter);
+    else if (InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &ji.x) == NVSDK_NGX_Result_Success &&
+             InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_Y, &ji.y) == NVSDK_NGX_Result_Success)
     {
         _jitterInfo.insert(std::make_pair(ji.x, ji.y));
     }
@@ -321,6 +327,9 @@ void IFeature::ReadSubrects(const NVSDK_NGX_Parameter* InParameters)
     {
         auto& rect = _subrects[i];
         rect = { 0, 0, _renderWidth, _renderHeight };
+        // The output origin is forced to zero below when subrects are disabled.
+        if (i == (size_t) SubrectSlot::Output && !_outputSubrects)
+            continue;
         InParameters->Get(SubrectBaseKeys[i].first, &rect.X);
         InParameters->Get(SubrectBaseKeys[i].second, &rect.Y);
     }

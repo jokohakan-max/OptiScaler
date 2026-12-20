@@ -152,6 +152,10 @@ UINT64 IFGFeature::NextDispatchFrame()
         return _frameCount;
 
     auto frame = _lastDispatchedFrame + 1; // By default render next one
+    // Both branches below select the same slot for a sequential frame.
+    // Avoid config and resource-map probes on the common presentation path.
+    if (frame == _frameCount)
+        return frame;
 
     auto diff = _frameCount - _lastDispatchedFrame;
     if (diff > Config::Instance()->FGAllowedFrameAhead.value_or_default())

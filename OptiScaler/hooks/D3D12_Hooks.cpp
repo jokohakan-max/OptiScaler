@@ -215,6 +215,7 @@ struct RootSigLayout
 struct RootArg
 {
     RootEntryType type = RootEntryType::Invalid;
+    uint32_t generation = 0;
 
     // Table
     D3D12_GPU_DESCRIPTOR_HANDLE table {};
@@ -256,6 +257,7 @@ struct RootBindings
     ID3D12RootSignature* signature = nullptr;
     std::shared_ptr<const RootSigLayout> layout; // nullptr if the signature wasn't created through our hook
     std::vector<RootArg> args;
+    uint32_t generation = 0;
     // Allocate DWORD storage only for root constants, not descriptor tables/views.
     RootConstantPool constantValues;
 
@@ -263,18 +265,32 @@ struct RootBindings
     {
         signature = newSignature;
         layout = std::move(newLayout);
-        // Invalidate tags, not the 64-DWORD payload of every reused slot.
-        // Restore reads only the field identified by type. Constants also
-        // require a set mask bit. resize value-initializes new slots.
+        // A rebind invalidates all arguments in constant time. Keep only
+        // high-water storage, never replay a slot from another generation.
         constantValues.clear();
-        const auto oldCount = args.size();
-        args.resize(layout ? layout->params.size() : 0);
-        for (size_t i = 0; i < std::min(oldCount, args.size()); ++i)
+        if (++generation == 0)
         {
-            args[i].type = RootEntryType::Invalid;
-            args[i].constantsMask = 0;
-            args[i].constantsSlot = SIZE_MAX;
+            args.clear();
+            generation = 1;
         }
+    }
+
+    RootArg* Writable(UINT index)
+    {
+        const auto limit = layout ? layout->params.size() : static_cast<size_t>(kMaxRootParameters);
+        if (index >= limit)
+            return nullptr;
+        if (index >= args.size())
+            args.resize(layout ? limit : index + 1);
+        auto& arg = args[index];
+        if (arg.generation != generation)
+        {
+            arg.type = RootEntryType::Invalid;
+            arg.constantsMask = 0;
+            arg.constantsSlot = SIZE_MAX;
+            arg.generation = generation;
+        }
+        return &arg;
     }
 
     void Clear()
@@ -617,19 +633,10 @@ template <Pipeline P> static RootArg* GetRootArgForWrite(ID3D12GraphicsCommandLi
     if (bindings.signature == nullptr)
         return nullptr;
 
-    if (index >= bindings.args.size())
-    {
-        // With a known layout an out of range index is a game bug, ignore it.
-        // Without one (signature created before our hooks) grow on demand.
-        if (bindings.layout != nullptr || index >= kMaxRootParameters)
-            return nullptr;
-
-        bindings.args.resize(index + 1);
-    }
-
-    if (owner != nullptr)
+    auto* arg = bindings.Writable(index);
+    if (arg && owner != nullptr)
         *owner = &bindings;
-    return &bindings.args[index];
+    return arg;
 }
 
 static void WriteRootConstants(RootArg& arg, RootBindings& bindings, UINT destOffset, UINT count, const uint32_t* src)
@@ -1298,6 +1305,8 @@ static void RestoreBindings(ID3D12GraphicsCommandList* cmdList, const RootBindin
     for (UINT i = 0; i < static_cast<UINT>(bindings.args.size()); ++i)
     {
         const auto& arg = bindings.args[i];
+        if (arg.generation != bindings.generation)
+            continue;
 
         switch (arg.type)
         {

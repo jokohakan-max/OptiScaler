@@ -44,6 +44,47 @@ void IFeature_Dx12::ForwardBarrier(ID3D12GraphicsCommandList* InCommandList, ID3
     _barrierTransitions.emplace_back(InResource, InBeforeState, InAfterState);
 }
 
+void IFeature_Dx12::ForwardMotionDepth(ID3D12GraphicsCommandList* list, ID3D12Resource* motion,
+                                       D3D12_RESOURCE_STATES motionState, ID3D12Resource* depth,
+                                       D3D12_RESOURCE_STATES depthState)
+{
+    constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    // Batch only known individual source states. Leave aliases, combined
+    // states, identity transitions and internally tracked pads on the old path.
+    const auto simple = [](D3D12_RESOURCE_STATES state)
+    {
+        return state == D3D12_RESOURCE_STATE_COMMON || state == D3D12_RESOURCE_STATE_RENDER_TARGET ||
+               state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS || state == D3D12_RESOURCE_STATE_DEPTH_WRITE ||
+               state == D3D12_RESOURCE_STATE_DEPTH_READ || state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE ||
+               state == D3D12_RESOURCE_STATE_COPY_DEST || state == D3D12_RESOURCE_STATE_COPY_SOURCE;
+    };
+    if (!motion || !depth || motion == depth || !simple(motionState) || !simple(depthState) ||
+        IsPadBuffer(motion) || IsPadBuffer(depth))
+    {
+        if (motion)
+            ForwardBarrier(list, motion, motionState, read);
+        if (depth)
+            ForwardBarrier(list, depth, depthState, read);
+        return;
+    }
+
+    D3D12_RESOURCE_BARRIER pair[2] {};
+    for (auto& barrier : pair)
+    {
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        barrier.Transition.StateAfter = read;
+    }
+    pair[0].Transition.pResource = motion;
+    pair[0].Transition.StateBefore = motionState;
+    pair[1].Transition.pResource = depth;
+    pair[1].Transition.StateBefore = depthState;
+    list->ResourceBarrier(2, pair);
+    // RestoreBarriers reverses the original recording order.
+    _barrierTransitions.emplace_back(motion, motionState, read);
+    _barrierTransitions.emplace_back(depth, depthState, read);
+}
+
 void IFeature_Dx12::RestoreBarriers(ID3D12GraphicsCommandList* InCommandList)
 {
     // Submit consecutive restore transitions together, retaining reverse order.

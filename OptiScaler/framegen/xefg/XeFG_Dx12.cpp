@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "XeFG_Dx12.h"
 #include "GTXLabRestart.h"
+#include "../../GTXLabWaitOverlap.h"
 
 #include <hudfix/Hudfix_Dx11.h>
 #include <hudfix/Hudfix_Dx12.h>
@@ -1437,6 +1438,8 @@ void XeFG_Dx12::SampleDirect(bool eligible, UINT64 frame)
         probe.frame = 0;
         probe.disabled = true;
     }
+    else
+        GTXLabWaitOverlap::Publish(probe.fence, probe.value);
 }
 
 void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs, int source, bool fallback)
@@ -2241,6 +2244,7 @@ void XeFG_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgConstants)
 
 void XeFG_Dx12::ReleaseObjects()
 {
+    GTXLabWaitOverlap::Forget(_direct.fence);
     DeferredRelease::Release(_direct.fence);
     _direct = {};
     _stageCandidate = false;

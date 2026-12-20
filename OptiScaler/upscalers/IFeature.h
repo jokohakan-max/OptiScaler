@@ -155,7 +155,8 @@ class IFeature
 
     void SetHandle(unsigned int InHandleId);
     bool SetInitParameters(NVSDK_NGX_Parameter* InParameters);
-    void GetRenderResolution(const NVSDK_NGX_Parameter* InParameters, unsigned int* OutWidth, unsigned int* OutHeight);
+    void GetRenderResolution(const NVSDK_NGX_Parameter* InParameters, unsigned int* OutWidth, unsigned int* OutHeight,
+                             const std::pair<float, float>* sampledJitter = nullptr);
     void ReadSubrects(const NVSDK_NGX_Parameter* InParameters);
     const Subrect& GetSubrect(SubrectSlot InSlot) const { return _subrects[(size_t) InSlot]; }
     // Warns once when the subrect is outside the texture, otherwise logs it once
