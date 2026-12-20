@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "D3D12_Hooks.h"
+#include "../GTXLabFsrResidency.h"
+#include <wrl/client.h>
 #include <bit>
 #include "Sampler_Overrides.h"
 
@@ -2189,6 +2191,27 @@ void RitCommitted(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* props, cons
         kind = 1;
     else if (desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
         kind = 2;
+    // New committed buffers only. Restrict to the observed FSR allocation,
+    // never a game texture, a placed resource, XeFG or a pre-existing heap.
+    // The SDK can override this initial hint after CreateCommittedResource returns.
+    if (kind == 3 && props->Type == D3D12_HEAP_TYPE_DEFAULT &&
+        allocation.SizeInBytes == GTXLabFsrResidency::BufferBytes && RitSource(caller) == 1 &&
+        GTXLabFsrResidency::Dispatch::Claim())
+    {
+        Microsoft::WRL::ComPtr<ID3D12Device1> priorityDevice;
+        Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+        HRESULT hr = device->QueryInterface(IID_PPV_ARGS(priorityDevice.GetAddressOf()));
+        if (SUCCEEDED(hr) && priorityDevice)
+            hr = object->QueryInterface(IID_PPV_ARGS(resource.GetAddressOf()));
+        if (SUCCEEDED(hr) && resource && priorityDevice)
+        {
+            ID3D12Pageable* target = resource.Get();
+            const auto priority = D3D12_RESIDENCY_PRIORITY_HIGH;
+            hr = priorityDevice->SetResidencyPriority(1, &target, &priority);
+        }
+        LOG_INFO("GTXLab FSR buffer priority: allocation_KiB={} result={:#x}",
+                 allocation.SizeInBytes / 1024, static_cast<UINT>(hr));
+    }
     RitRegister(object, allocation.SizeInBytes, kind, props->Type, caller);
 }
 

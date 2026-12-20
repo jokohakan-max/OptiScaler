@@ -65,14 +65,14 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
     params.flags = 0;
 
-    if (Config::Instance()->FsrDebugView.value_or_default())
+    if (cfg.FsrDebugView.value_or_default())
     {
         params.flags |= FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW;
     }
 
-    if (Config::Instance()->FsrNonLinearPQ.value_or_default())
+    if (cfg.FsrNonLinearPQ.value_or_default())
         params.flags |= FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_PQ;
-    else if (Config::Instance()->FsrNonLinearSRGB.value_or_default())
+    else if (cfg.FsrNonLinearSRGB.value_or_default())
         params.flags |= FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
 
     InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &params.jitterOffset.x);
@@ -84,7 +84,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     // Force enable RCAS when in FSR4 debug view mode
     // it crashes when sharpening is disabled
     // Debug view expects RCAS output (now sure why)
-    if (Version() >= feature_version { 4, 0, 2 } && Config::Instance()->FsrDebugView.value_or_default() &&
+    if (Version() >= feature_version { 4, 0, 2 } && cfg.FsrDebugView.value_or_default() &&
         !params.enableSharpening)
     {
         params.enableSharpening = true;
@@ -134,7 +134,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         }
         LOG_DEBUG("Color exist..");
 
-        if (std::optional<int32_t> barrier = Config::Instance()->ColorResourceBarrier; barrier.has_value())
+        if (std::optional<int32_t> barrier = cfg.ColorResourceBarrier; barrier.has_value())
         {
             ForwardBarrier(InCommandList, paramColor, (D3D12_RESOURCE_STATES) barrier.value(),
                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -142,7 +142,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         else if (State::Instance().NVNGX_Engine == NVSDK_NGX_ENGINE_TYPE_UNREAL ||
                  State::Instance().gameQuirks & GameQuirk::ForceUnrealEngine)
         {
-            Config::Instance()->ColorResourceBarrier.set_volatile_value(D3D12_RESOURCE_STATE_RENDER_TARGET);
+            cfg.ColorResourceBarrier.set_volatile_value(D3D12_RESOURCE_STATE_RENDER_TARGET);
             ForwardBarrier(InCommandList, paramColor, D3D12_RESOURCE_STATE_RENDER_TARGET,
                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
@@ -179,7 +179,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         }
         LOG_DEBUG("MotionVectors exist..");
 
-        if (std::optional<int32_t> barrier = Config::Instance()->MVResourceBarrier; barrier.has_value())
+        if (std::optional<int32_t> barrier = cfg.MVResourceBarrier; barrier.has_value())
         {
             ForwardBarrier(InCommandList, paramVelocity, (D3D12_RESOURCE_STATES) barrier.value(),
                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -187,7 +187,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         else if (State::Instance().NVNGX_Engine == NVSDK_NGX_ENGINE_TYPE_UNREAL ||
                  State::Instance().gameQuirks & GameQuirk::ForceUnrealEngine)
         {
-            Config::Instance()->MVResourceBarrier.set_volatile_value(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            cfg.MVResourceBarrier.set_volatile_value(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             ForwardBarrier(InCommandList, paramVelocity, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
@@ -239,7 +239,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         }
         LOG_DEBUG("Depth exist..");
 
-        if (std::optional<int32_t> barrier = Config::Instance()->DepthResourceBarrier; barrier.has_value())
+        if (std::optional<int32_t> barrier = cfg.DepthResourceBarrier; barrier.has_value())
             ForwardBarrier(InCommandList, paramDepth, (D3D12_RESOURCE_STATES) barrier.value(),
                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
@@ -270,7 +270,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         {
             LOG_DEBUG("ExposureTexture exist..");
 
-            if (std::optional<int32_t> barrier = Config::Instance()->ExposureResourceBarrier; barrier.has_value())
+            if (std::optional<int32_t> barrier = cfg.ExposureResourceBarrier; barrier.has_value())
                 ForwardBarrier(InCommandList, paramExp, (D3D12_RESOURCE_STATES) barrier.value(),
                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
@@ -300,7 +300,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     paramReactiveMask = MaskInput(paramReactiveMask);
     paramReactiveMask2 = sharedMask ? paramReactiveMask : MaskInput(paramReactiveMask2);
 
-    if (!Config::Instance()->DisableReactiveMask.value_or(paramReactiveMask == nullptr &&
+    if (!cfg.DisableReactiveMask.value_or(paramReactiveMask == nullptr &&
                                                           paramReactiveMask2 == nullptr))
     {
         // GTXLab 1.4: only query transparency when mask processing is active.
@@ -319,7 +319,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         {
             LOG_DEBUG("Using FSR reactive mask..");
 
-            if (std::optional<int32_t> barrier = Config::Instance()->MaskResourceBarrier; barrier.has_value())
+            if (std::optional<int32_t> barrier = cfg.MaskResourceBarrier; barrier.has_value())
                 ForwardBarrier(InCommandList, paramReactiveMask, (D3D12_RESOURCE_STATES) barrier.value(),
                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
@@ -330,17 +330,17 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
             if (paramReactiveMask2 != nullptr)
             {
                 LOG_DEBUG("Input Bias mask exist..");
-                Config::Instance()->DisableReactiveMask.set_volatile_value(false);
+                cfg.DisableReactiveMask.set_volatile_value(false);
 
-                const float biasStrength = Config::Instance()->DlssReactiveMaskBias.value_or_default();
+                const float biasStrength = cfg.DlssReactiveMaskBias.value_or_default();
                 const bool useBiasForTransparency = paramTransparency == nullptr &&
-                    Config::Instance()->FsrUseMaskForTransparency.value_or_default();
+                    cfg.FsrUseMaskForTransparency.value_or_default();
 
                 // GTXLab: no consumer means no GPU barrier or subrect copy.
                 // Preserve the mask discovery and all active mask processing.
                 if (useBiasForTransparency || biasStrength > 0.0f)
                 {
-                    if (std::optional<int32_t> barrier = Config::Instance()->MaskResourceBarrier; barrier.has_value())
+                    if (std::optional<int32_t> barrier = cfg.MaskResourceBarrier; barrier.has_value())
                         ForwardBarrier(InCommandList, paramReactiveMask2, (D3D12_RESOURCE_STATES) barrier.value(),
                                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
@@ -409,16 +409,16 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
     LOG_DEBUG("Sharpness: {0}", params.sharpness);
 
-    if (!Config::Instance()->FsrUseFsrInputValues.value_or_default() ||
+    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
         InParameters->Get("FSR.cameraNear", &params.cameraNear) != NVSDK_NGX_Result_Success)
     {
         if (DepthInverted())
-            params.cameraFar = Config::Instance()->FsrCameraNear.value_or_default();
+            params.cameraFar = cfg.FsrCameraNear.value_or_default();
         else
-            params.cameraNear = Config::Instance()->FsrCameraNear.value_or_default();
+            params.cameraNear = cfg.FsrCameraNear.value_or_default();
     }
 
-    if (!Config::Instance()->FsrUseFsrInputValues.value_or_default() ||
+    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
         InParameters->Get("FSR.cameraFar", &params.cameraFar) != NVSDK_NGX_Result_Success)
     {
         if (DepthInverted())
@@ -442,7 +442,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
             params.cameraFovAngleVertical = GetRadiansFromDeg(60);
     }
 
-    if (!Config::Instance()->FsrUseFsrInputValues.value_or_default() ||
+    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
         InParameters->Get("FSR.frameTimeDelta", &params.frameTimeDelta) != NVSDK_NGX_Result_Success)
     {
         if (InParameters->Get(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, &params.frameTimeDelta) !=
@@ -453,16 +453,16 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
     LOG_DEBUG("FrameTimeDeltaInMsec: {0}", params.frameTimeDelta);
 
-    if (!Config::Instance()->FsrUseFsrInputValues.value_or_default() ||
+    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
         InParameters->Get("FSR.viewSpaceToMetersFactor", &params.viewSpaceToMetersFactor) != NVSDK_NGX_Result_Success)
         params.viewSpaceToMetersFactor = 0.0f;
 
     if (InParameters->Get(NVSDK_NGX_Parameter_DLSS_Pre_Exposure, &params.preExposure) != NVSDK_NGX_Result_Success)
         params.preExposure = 1.0f;
 
-    if (Version() >= feature_version { 3, 1, 1 } && _velocity != Config::Instance()->FsrVelocity.value_or_default())
+    if (Version() >= feature_version { 3, 1, 1 } && _velocity != cfg.FsrVelocity.value_or_default())
     {
-        _velocity = Config::Instance()->FsrVelocity.value_or_default();
+        _velocity = cfg.FsrVelocity.value_or_default();
         ffxConfigureDescUpscaleKeyValue m_upscalerKeyValueConfig {};
         m_upscalerKeyValueConfig.header.type = FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE;
         m_upscalerKeyValueConfig.key = FFX_API_CONFIGURE_UPSCALE_KEY_FVELOCITYFACTOR;
@@ -475,9 +475,9 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
     if (Version() >= feature_version { 3, 1, 4 })
     {
-        if (_reactiveScale != Config::Instance()->FsrReactiveScale.value_or_default())
+        if (_reactiveScale != cfg.FsrReactiveScale.value_or_default())
         {
-            _reactiveScale = Config::Instance()->FsrReactiveScale.value_or_default();
+            _reactiveScale = cfg.FsrReactiveScale.value_or_default();
             ffxConfigureDescUpscaleKeyValue m_upscalerKeyValueConfig {};
             m_upscalerKeyValueConfig.header.type = FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE;
             m_upscalerKeyValueConfig.key = FFX_API_CONFIGURE_UPSCALE_KEY_FREACTIVENESSSCALE;
@@ -488,9 +488,9 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                 LOG_WARN("Reactive Scale configure result: {}", (UINT) result);
         }
 
-        if (_shadingScale != Config::Instance()->FsrShadingScale.value_or_default())
+        if (_shadingScale != cfg.FsrShadingScale.value_or_default())
         {
-            _shadingScale = Config::Instance()->FsrShadingScale.value_or_default();
+            _shadingScale = cfg.FsrShadingScale.value_or_default();
             ffxConfigureDescUpscaleKeyValue m_upscalerKeyValueConfig {};
             m_upscalerKeyValueConfig.header.type = FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE;
             m_upscalerKeyValueConfig.key = FFX_API_CONFIGURE_UPSCALE_KEY_FSHADINGCHANGESCALE;
@@ -501,9 +501,9 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                 LOG_WARN("Shading Scale configure result: {}", (UINT) result);
         }
 
-        if (_accAddPerFrame != Config::Instance()->FsrAccAddPerFrame.value_or_default())
+        if (_accAddPerFrame != cfg.FsrAccAddPerFrame.value_or_default())
         {
-            _accAddPerFrame = Config::Instance()->FsrAccAddPerFrame.value_or_default();
+            _accAddPerFrame = cfg.FsrAccAddPerFrame.value_or_default();
             ffxConfigureDescUpscaleKeyValue m_upscalerKeyValueConfig {};
             m_upscalerKeyValueConfig.header.type = FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE;
             m_upscalerKeyValueConfig.key = FFX_API_CONFIGURE_UPSCALE_KEY_FACCUMULATIONADDEDPERFRAME;
@@ -514,9 +514,9 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                 LOG_WARN("Acc. Add Per Frame configure result: {}", (UINT) result);
         }
 
-        if (_minDisOccAcc != Config::Instance()->FsrMinDisOccAcc.value_or_default())
+        if (_minDisOccAcc != cfg.FsrMinDisOccAcc.value_or_default())
         {
-            _minDisOccAcc = Config::Instance()->FsrMinDisOccAcc.value_or_default();
+            _minDisOccAcc = cfg.FsrMinDisOccAcc.value_or_default();
             ffxConfigureDescUpscaleKeyValue m_upscalerKeyValueConfig {};
             m_upscalerKeyValueConfig.header.type = FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE;
             m_upscalerKeyValueConfig.key = FFX_API_CONFIGURE_UPSCALE_KEY_FMINDISOCCLUSIONACCUMULATION;
@@ -529,11 +529,11 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     }
 
     if (InParameters->Get("FSR.upscaleSize.width", &params.upscaleSize.width) == NVSDK_NGX_Result_Success &&
-        Config::Instance()->OutputScalingEnabled.value_or_default())
+        cfg.OutputScalingEnabled.value_or_default())
     {
         auto originalWidth = static_cast<float>(params.upscaleSize.width);
         params.upscaleSize.width =
-            static_cast<uint32_t>(originalWidth * Config::Instance()->OutputScalingMultiplier.value_or_default());
+            static_cast<uint32_t>(originalWidth * cfg.OutputScalingMultiplier.value_or_default());
     }
     else if (params.upscaleSize.width == 0)
     {
@@ -541,11 +541,11 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     }
 
     if (InParameters->Get("FSR.upscaleSize.height", &params.upscaleSize.height) == NVSDK_NGX_Result_Success &&
-        Config::Instance()->OutputScalingEnabled.value_or_default())
+        cfg.OutputScalingEnabled.value_or_default())
     {
         auto originalHeight = static_cast<float>(params.upscaleSize.height);
         params.upscaleSize.height =
-            static_cast<uint32_t>(originalHeight * Config::Instance()->OutputScalingMultiplier.value_or_default());
+            static_cast<uint32_t>(originalHeight * cfg.OutputScalingMultiplier.value_or_default());
     }
     else if (params.upscaleSize.height == 0)
     {
@@ -567,7 +567,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                 // Dispatch can fail before recording work (e.g. data allocation).
                 // Never let FSR read an unwritten clamp destination.
                 LOG_WARN("GTXLab: fused color/exposure failed, reverting to separate passes");
-                Config::Instance()->GTXLabFusedColorExposure.set_volatile_value(false);
+                cfg.GTXLabFusedColorExposure.set_volatile_value(false);
                 if (_packedClampUsed)
                 {
                     // The standalone shader clamps to FP16 max, which overflows packed RGB.
@@ -586,7 +586,14 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
                     return false;
             }
             else if (!_firstDispatchLogged)
+            {
                 LOG_INFO("GTXLab: fused R11G11B10 color clamp and exposure active");
+                // Mirror AE_Dx12::Dispatch's normalization. Do not change
+                // the actual DLSS input or the values passed to FSR.
+                const auto aeScale = params.preExposure > 0.0f ? params.preExposure : 1.0f;
+                LOG_INFO("GTXLab fused exposure first dispatch: handle={} unit_scale={}",
+                         Handle()->Id, aeScale == 1.0f);
+            }
             _colorClamp->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
         if (!exposureReady)

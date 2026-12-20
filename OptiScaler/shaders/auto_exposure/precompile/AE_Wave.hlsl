@@ -35,6 +35,14 @@ float NonnegativeExposureLuma(float3 color)
     return max(Epsilon, luma);
 }
 
+// GTXLab V1.5. Only finite unsigned R11G11B10 pixels with a unit
+// pre-exposure reach this path. A weighted average of [0,65024] inputs
+// stays below 65504, including FP32 rounding. Keep the dark-pixel floor.
+float UnitPackedLuma(float3 color)
+{
+    return max(Epsilon, dot(color, float3(0.2126f, 0.7152f, 0.0722f)));
+}
+
 float BoundedLuma(uint2 pos, float4 color)
 {
     if (PassIndex >= 2)
@@ -90,6 +98,14 @@ float TileLogSum(uint2 pos)
             ClampedColor[pb] = float4(cb.rgb, 1.0f);
             ClampedColor[pc] = float4(cc.rgb, 1.0f);
             ClampedColor[pd] = float4(cd.rgb, 1.0f);
+            // Uniform per dispatch. The bit test is exact; never use a
+            // tolerance or move a non-unit scale across the dot product.
+            [branch]
+            if (asuint(PreExposure) == 0x3F800000u)
+            {
+                return log((UnitPackedLuma(ca.rgb) * UnitPackedLuma(cb.rgb)) *
+                           (UnitPackedLuma(cc.rgb) * UnitPackedLuma(cd.rgb)));
+            }
             // GTXLab 1.4: all 12 unsigned bit patterns passed the finite
             // threshold above. Negative values have the sign bit set, so
             // max(0, c) is the identity here. Keep it in the fallback.

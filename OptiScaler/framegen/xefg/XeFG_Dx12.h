@@ -8,7 +8,7 @@
 #include "shaders/depth_invert/DI_Dx12.h"
 #include "XeFG_DynamicMFG.h"
 #include "GTXLabCamera.h"
-#include "../../GTXLabQueue.h"
+#include "GTXLabReplayGuard.h"
 
 #include <atomic>
 #include <wrl/client.h>
@@ -24,7 +24,6 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     xefg_swapchain_handle_t _swapChainContext = nullptr;
     xefg_swapchain_handle_t _fgContext = nullptr;
 
-    GTXLabQueue::Feed _queueFeed;
     uint32_t _width = 0;
     uint32_t _height = 0;
     bool _infiniteDepth = false;
@@ -38,6 +37,7 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     float _previousRawTimingMs = 0.0f;
     double _submittedGapMs = 0.0;
     bool _restartEpisode = false;
+    GTXLabReplayGuard::Request _restartRequest;
     UINT64 _lastSubmittedInput = 0;
     unsigned _sequentialInputs = 0;
     unsigned _staleTimingCorrections = 0;

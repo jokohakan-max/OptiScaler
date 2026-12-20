@@ -8,6 +8,8 @@
 #include <cmath>
 
 #include "IFeature_Dx12.h"
+#include "../GTXLabFsrResidency.h"
+#include <cstring>
 #include "State.h"
 #include <framegen/xefg/GTXLabRestart.h>
 #include <misc/DeferredRelease.h>
@@ -763,7 +765,11 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
 
-    auto evalResult = EvaluateInternal(InCommandList, InParameters);
+    auto evalResult = [&]()
+    {
+        GTXLabFsrResidency::Dispatch scope;
+        return EvaluateInternal(InCommandList, InParameters);
+    }();
 
     // The common FFX -> sharpening path has just one post-pass. Keep its
     // transition inside stage two and resolve all timestamps after that pass.
@@ -899,6 +905,21 @@ void IFeature_Dx12::SampleUpscalerMemory(const char* phase, bool force)
     {
         _gtxMemoryAdapter.Reset();
         return;
+    }
+
+    // Scope the first-dispatch allocation hint to this thread and this
+    // invocation. A failed budget query or unrelated evaluation cannot arm it.
+    if (force && phase && std::strcmp(phase, "before-first-ffx-dispatch") == 0 &&
+        GTXLabFsrResidency::NearBudget(local.Budget, local.CurrentUsage) &&
+        GetUpscalerType() == Upscaler::FFX && RenderWidth() == 1920 && RenderHeight() == 1080 &&
+        TargetWidth() == 1920 && TargetHeight() == 1080 &&
+        State::Instance().gameName == "Starfield" && State::Instance().activeFgInput == FGInput::DLSSG &&
+        State::Instance().activeFgOutput == FGOutput::XeFG &&
+        Config::Instance()->GTXLabScratchPriority.value_or_default() && GTXLabFsrResidency::Enabled())
+    {
+        GTXLabFsrResidency::Dispatch::Arm();
+        LOG_INFO("GTXLab FSR buffer priority eligible: used_MiB={} budget_MiB={}",
+                 local.CurrentUsage >> 20, local.Budget >> 20);
     }
 
     // Start reclaiming eligible private scratch before the process exceeds its
@@ -1054,7 +1075,7 @@ void IFeature_Dx12::ObserveFsrCost(ULONGLONG now, double ms)
         state.gtxFsrSlowBlockMs.store(0, std::memory_order_relaxed);
     }
 
-    // Drop a partial block across a pause. Freeze the earlier cost for 15 s
+    // Drop a partial block across a pause. Allow up to 22 s after recreation
     // so the first slow frames cannot train their own reference.
     if (cost.lastMs && now - cost.lastMs >= 1000)
     {
@@ -1077,7 +1098,7 @@ void IFeature_Dx12::ObserveFsrCost(ULONGLONG now, double ms)
     const double avg = cost.sum / cost.samples;
     if (cost.restarted)
     {
-        if (now - cost.restarted > 15000 || !reference.Matches(key(), now))
+        if (now - cost.restarted > 22000 || !reference.Matches(key(), now))
         {
             cost.restarted = 0;
             GTXLabRestart::corroborated.store(0, std::memory_order_relaxed);

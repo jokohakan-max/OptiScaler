@@ -199,7 +199,6 @@ HWND XeFG_Dx12::Hwnd() { return _hwnd; }
 
 bool XeFG_Dx12::DestroySwapchainContext()
 {
-    _queueFeed.Reset();
     LOG_DEBUG("");
 
     if (_swapChainContext != nullptr && !State::Instance().isShuttingDown)
@@ -733,7 +732,6 @@ void XeFG_Dx12::Activate()
 
 void XeFG_Dx12::Deactivate()
 {
-    _queueFeed.Invalidate();
     _submittedGapMs = 0.0;
     LOG_DEBUG("");
 
@@ -873,6 +871,7 @@ void XeFG_Dx12::SampleMemoryBudget()
 
 void XeFG_Dx12::ClearRecoveryHistory(const char* reason)
 {
+    _restartRequest = {};
     if (_recoveryAttemptMs && !_recoveryReported)
         LOG_INFO("GTXLab recovery inconclusive: reason={} clean_windows={}", reason, _recoveryAfterWindows);
     else if (_recoveryBaselineSamples >= 3)
@@ -943,6 +942,7 @@ void XeFG_Dx12::ObserveRecoveryTransition()
     const auto epoch = state.gtxUpscalerReleaseEpoch.load();
     if (epoch != _recoveryEpoch)
     {
+        _restartRequest = {};
         _recoveryEpoch = epoch;
         _submittedGapMs = 0.0;
         if (_recoveryAttemptMs != 0)
@@ -1173,6 +1173,32 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
         memoryFresh && _recoveryOverBytes < 64ull * 1024 * 1024 &&
         allocationDelta <= 128ull * 1024 * 1024 && _recoveryBaselineSamples >= 6 &&
         GtxSystemMemoryAllowsProbe();
+    // An independently confirmed FSR regression can survive a feature
+    // transition while DXGI is on either side of its budget. Accept a
+    // complete clean bin only. Never count a reset or a loading gap.
+    if (valid && _restartEpisode && !_recoveryAttempted && _recoveryBaselineSamples >= 6 &&
+        _recoveryReadyMs && now - _recoveryReadyMs <= 22000 && _timingSamples >= 32 &&
+        _framesToInterpolate == _recoveryInterpolationCount && state.gameName == "Starfield" &&
+        !Config::Instance()->FGXeFGDynamicMFG.value_or_default() &&
+        Config::Instance()->GTXLabXeFGGapRecovery.value_or_default())
+    {
+        const auto evidence = GTXLabRestart::corroborated.load(std::memory_order_relaxed);
+        const GTXLabReplayGuard::Window recent { now, _recoveryReadyMs, _lastTimingReportMs, evidence,
+                                                _timingSamples, _recoveryBaselineMs, meanMs,
+                                                _optiTimeSum / _timingSamples, _gameTimeMax, _optiTimeMax };
+        if (recent.Severe() && GtxSystemMemoryAllowsProbe())
+        {
+            _restartRequest = { now, _recoveryEpoch, evidence };
+            _recoveryBeforeMs = meanMs;
+            _recoveryRequested = true;
+            _recoveryLowPressureWindows = 0;
+            LOG_INFO("GTXLab restart window qualified: epoch={} age_ms={} gpu_age_ms={} frames={} game_ms={:.2f} "
+                     "opti_ms={:.2f} baseline_ms={:.2f} over_MiB={}",
+                     _recoveryEpoch, now - _recoveryReadyMs, now - evidence, _timingSamples, meanMs,
+                     recent.opti, _recoveryBaselineMs, _recoveryOverBytes / (1024ull * 1024));
+            return;
+        }
+    }
     if (lowPressure && !_recoveryAttempted && valid && _timingSamples >= 24 &&
         _lastTimingReportMs >= _recoveryReadyMs &&
         _recoveryNoPressureFrames * 4 >= _timingSamples * 3 &&
@@ -1267,11 +1293,22 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
 
 bool XeFG_Dx12::TryPerformanceRecovery()
 {
+    const auto restart = _restartRequest;
+    _restartRequest = {};
     if (!_recoveryRequested)
         return false;
     _recoveryRequested = false;
     auto& state = State::Instance();
     const auto now = GetTickCount64();
+    if (restart.issued &&
+        (!restart.Fresh(now, state.gtxUpscalerReleaseEpoch.load(),
+                        GTXLabRestart::corroborated.load(std::memory_order_relaxed)) ||
+         !_restartEpisode || state.gameName != "Starfield" || !GtxSystemMemoryAllowsProbe() ||
+         !Config::Instance()->GTXLabXeFGGapRecovery.value_or_default() ||
+         Config::Instance()->FGXeFGDynamicMFG.value_or_default() || !_hwnd ||
+         GetForegroundWindow() != _hwnd || IsIconic(_hwnd) || _resetAfterMissingInputs ||
+         _waitingNewFrameData || IsPaused()))
+        return false;
     const auto allocationDelta = std::max(_recoveryUsageBytes, _recoveryAnchorBytes) -
                                  std::min(_recoveryUsageBytes, _recoveryAnchorBytes);
     const bool lowPressure = state.gameName == "Starfield" && _recoveryLowPressureWindows >= 4 &&
@@ -1289,7 +1326,7 @@ bool XeFG_Dx12::TryPerformanceRecovery()
         state.GtxUpscalerTransitionPending() || !IsGenerating() || _generationOff ||
         !Config::Instance()->IsFGEnabled() || FrameLimit::targetFps() > 0.0f ||
         _recoveryMemoryMs == 0 || now - _recoveryMemoryMs > 10000 ||
-        (_recoveryOverBytes < 64ull * 1024 * 1024 && !lowPressure))
+        (_recoveryOverBytes < 64ull * 1024 * 1024 && !lowPressure && !restart.issued))
         return false;
 
     DWORD pid = 0;
@@ -1944,17 +1981,6 @@ bool XeFG_Dx12::Dispatch()
         _sequentialInputs = sequential && !constData.resetHistory ? std::min(armAfter, _sequentialInputs + 1u) : 0u;
         _submittedForward = haveBasis ? cameraDirection : GTXLabCamera::Direction {};
         _lastSubmittedInput = willDispatchFrame;
-
-        // One marker per confirmed slow *application* frame, after all
-        // required resource tags. Never mark an interpolated present.
-        if (guardStarfield && sequential && !constData.resetHistory && !timingFallback &&
-            !_generationOff && _framesToInterpolate == 3 && !state.GtxUpscalerTransitionPending() &&
-            !Config::Instance()->FGXeFGDynamicMFG.value_or_default() && FrameLimit::targetFps() <= 0.0f &&
-            _ftDelta[fIndex] >= 55 && _ftDelta[fIndex] < 130 && state.lastFGFrameTime >= 55 &&
-            state.lastFGFrameTime < 130 && _presentIntervalMs >= 55 && _presentIntervalMs < 130)
-            _queueFeed.Submit(_gameCommandQueue, _hwnd, _presentIntervalMs);
-        else
-            _queueFeed.Invalidate();
     }
 
     LOG_DEBUG("Result: Ok");
@@ -2076,7 +2102,7 @@ void XeFG_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgConstants)
 
 void XeFG_Dx12::ReleaseObjects()
 {
-    _queueFeed.Reset();
+    _restartRequest = {};
     _memoryBudgetAdapter.Reset();
     _memoryBudgetAdapterLuid = {};
     _lastMemorySampleMs = 0;
@@ -2370,8 +2396,11 @@ bool XeFG_Dx12::Present()
         return false;
 
     const auto dispatched = Dispatch();
-    if (!dispatched)
-        _queueFeed.Invalidate();
+    if (!dispatched && _restartRequest.issued)
+    {
+        _restartRequest = {};
+        _recoveryRequested = false;
+    }
     // XeFG tags are valid until the next present. If we did not submit a new frame ID,
     // the SDK must not try to interpolate a second present using the consumed tags.
     // Use the existing waiting-for-new-frame recovery only on the Streamline input path.
