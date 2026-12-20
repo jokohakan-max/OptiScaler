@@ -100,7 +100,28 @@ std::optional<double> GpuTime_Dx12::ReadGpuTime(ID3D12CommandQueue* commandQueue
     _pending[slot] = 0;
 
     UINT64 frequency = 0;
-    if (FAILED(commandQueue->GetTimestampFrequency(&frequency)) || frequency == 0)
+    // Timestamp frequency belongs to a queue. Keep the owning identity
+    // for at most one queue per timer and refresh every 64 reads.
+    // Do not alter query placement, pending slots or readback semantics.
+    if (State::Instance().gameName == "Starfield")
+    {
+        if (_clockQueue.Get() != commandQueue || !_clockFrequency || _clockReads >= 63)
+        {
+            _clockQueue.Reset();
+            _clockFrequency = 0;
+            _clockReads = 0;
+            if (FAILED(commandQueue->GetTimestampFrequency(&frequency)) || frequency == 0)
+                return std::nullopt;
+            _clockQueue = commandQueue;
+            _clockFrequency = frequency;
+        }
+        else
+        {
+            frequency = _clockFrequency;
+            ++_clockReads;
+        }
+    }
+    else if (FAILED(commandQueue->GetTimestampFrequency(&frequency)) || frequency == 0)
         return std::nullopt;
 
     const auto first = slot * QUERIES_PER_SLOT;

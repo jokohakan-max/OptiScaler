@@ -65,6 +65,10 @@ bool GtxSharedOnly(GtxRoute route)
 // The D3D outputs that take the async markers DLSSG would send, OptiScaler's FSR-FG sends them for its presents
 static bool sends_fg_presents(LowLatencyTech* tech)
 {
+    // XeLL's shared context already receives these markers. Avoid two
+    // failing RTTI walks on the game-present path; keep all other routing.
+    if (tech != nullptr && tech->get_mode() == LowLatencyMode::XeLL)
+        return false;
     return dynamic_cast<Reflex*>(tech) != nullptr || dynamic_cast<LatencyFlex2*>(tech) != nullptr;
 }
 
@@ -1179,7 +1183,10 @@ void InputCommon::fg_game_present(ID3D12CommandQueue* gameQueue, bool presented,
 
 bool InputCommon::output_reports_fg_multiplier()
 {
-    auto reflex_tech = std::dynamic_pointer_cast<Reflex>(currently_active_tech.load());
+    auto tech = currently_active_tech.load();
+    if (tech == nullptr || tech->get_mode() == LowLatencyMode::XeLL)
+        return false;
+    auto reflex_tech = std::dynamic_pointer_cast<Reflex>(tech);
     return reflex_tech != nullptr && reflex_tech->has_reflex_sync();
 }
 
@@ -1442,6 +1449,10 @@ void InputCommon::xefg_marker(void* xellContext, uint32_t frame_id, uint32_t mar
 // frame it couldn't generate or a changed frame count.
 void InputCommon::xefg_present_status(uint64_t frameIdBefore, uint32_t framesPresented)
 {
+    // Batches are inserted only after publication of a separate marker
+    // context. Before the first publication this bookkeeping is empty.
+    if (!gGtxAuxPublished.load())
+        return;
     auto frame_id = xefg_frame_id.load();
 
     if (frame_id == 0 || frame_id == frameIdBefore || framesPresented == 0)

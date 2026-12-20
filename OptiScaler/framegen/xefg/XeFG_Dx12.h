@@ -126,6 +126,7 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     xefg_swapchain_d3d12_resource_data_t GetResourceData(FG_ResourceType type, Dx12Resource* fResource);
 
     bool Dispatch();
+    bool DenseReadiness() const override final { return true; }
 
     GTXLabOverlap::Slot<FG_ResourceType, Dx12Resource> _stage[BUFFER_COUNT];
     GTXLabOverlap::Gate _stageGate {};

@@ -3,6 +3,8 @@
 #include <OwnedMutex.h>
 #include <dxgi1_6.h>
 #include <flag-set-cpp/flag_set.hpp>
+#include <atomic>
+#include <cstdint>
 
 class Reproject;
 struct FilloutData;
@@ -87,6 +89,16 @@ class IFGFeature
     UINT64 _targetFrame = 0;
     FG_Constants _constants {};
 
+    // A six-bit ready table is sufficient for XeFG's known resource tags.
+    // Other frame-generation backends keep their original map.
+    virtual bool DenseReadiness() const { return false; }
+    std::atomic<uint32_t> _denseReady[BUFFER_COUNT] {};
+    static constexpr uint32_t ReadyBit(FG_ResourceType type)
+    {
+        const auto i = static_cast<uint32_t>(type);
+        return i < static_cast<uint32_t>(FG_ResourceType::ResourceTypeCOUNT) ? (1u << i) : 0;
+    }
+    static_assert(static_cast<uint32_t>(FG_ResourceType::ResourceTypeCOUNT) < 32);
     std::unordered_map<FG_ResourceType, bool> _resourceReady[BUFFER_COUNT] {};
     std::unordered_map<FG_ResourceType, UINT64> _resourceFrame {};
 

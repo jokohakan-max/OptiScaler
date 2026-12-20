@@ -1,6 +1,7 @@
 #pragma once
 #include "SysUtils.h"
 #include <d3d12.h>
+#include <wrl/client.h>
 
 class GpuTime_Dx12
 {
@@ -12,6 +13,9 @@ class GpuTime_Dx12
     ID3D12Resource* _readbackBuffer = nullptr;
     std::array<unsigned, QUERY_BUFFER_COUNT> _pending {};
     bool _split = false;
+    Microsoft::WRL::ComPtr<ID3D12CommandQueue> _clockQueue;
+    UINT64 _clockFrequency = 0;
+    unsigned _clockReads = 0;
 
     int _currentFrameIndex = 0;
     bool _init = false;

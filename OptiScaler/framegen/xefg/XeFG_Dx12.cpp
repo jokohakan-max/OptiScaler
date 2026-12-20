@@ -1492,9 +1492,8 @@ bool XeFG_Dx12::Dispatch()
     LOG_DEBUG("_frameCount: {}, willDispatchFrame: {}, fIndex: {}", _frameCount, willDispatchFrame, fIndex);
 
     auto& cfg = *Config::Instance();
-    const auto& ready = _resourceReady[fIndex];
-    const auto depthReady = ready.find(FG_ResourceType::Depth);
-    const auto velocityReady = ready.find(FG_ResourceType::Velocity);
+    constexpr auto required = ReadyBit(FG_ResourceType::Depth) | ReadyBit(FG_ResourceType::Velocity);
+    const auto ready = _denseReady[fIndex].load(std::memory_order_acquire);
     const bool temporalGuard = cfg.GTXLabXeFGTemporalGuard.value_or_default() &&
                                inputState.activeFgInput == FGInput::DLSSG;
     const bool guardStarfield = temporalGuard && inputState.gameName == "Starfield";
@@ -1505,8 +1504,7 @@ bool XeFG_Dx12::Dispatch()
     if (mismatchedTags)
         LOG_INFO("GTXLab XeFG tag identity mismatch: dispatch={} depth={} velocity={}",
                  willDispatchFrame, depthFrame, velocityFrame);
-    if (depthReady == ready.end() || !depthReady->second ||
-        velocityReady == ready.end() || !velocityReady->second || mismatchedTags)
+    if ((ready & required) != required || mismatchedTags)
     {
         _resetAfterMissingInputs = true;
         LOG_WARN("Depth or Velocity is not ready, pausing XeFG until fresh frame data");

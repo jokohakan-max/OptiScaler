@@ -36,6 +36,8 @@ UINT64 IFGFeature::StartNewFrame()
     auto fIndex = GetIndex();
     LOG_DEBUG("_frameCount: {}, fIndex: {}", _frameCount, fIndex);
 
+    if (DenseReadiness())
+        _denseReady[fIndex].store(0, std::memory_order_release);
     _resourceReady[fIndex].clear();
     _waitingExecute[fIndex] = false;
 
@@ -53,6 +55,9 @@ bool IFGFeature::IsResourceReady(FG_ResourceType type, int index)
     if (index < 0)
         index = GetIndex();
 
+    const auto bit = ReadyBit(type);
+    if (bit && DenseReadiness())
+        return (_denseReady[index].load(std::memory_order_acquire) & bit) != 0;
     return _resourceReady[index].contains(type);
 }
 
@@ -339,8 +344,17 @@ void IFGFeature::SetResourceReady(FG_ResourceType type, int index)
     if (index < 0)
         index = GetIndex();
 
-    _resourceReady[index][type] = true;
-    _resourceFrame[type] = _frameCount;
+    const auto bit = ReadyBit(type);
+    if (bit && DenseReadiness())
+    {
+        _resourceFrame[type] = _frameCount;
+        _denseReady[index].fetch_or(bit, std::memory_order_release);
+    }
+    else
+    {
+        _resourceReady[index][type] = true;
+        _resourceFrame[type] = _frameCount;
+    }
 }
 
 UINT IFGFeature::GetInterpolatedFrameCount() const
