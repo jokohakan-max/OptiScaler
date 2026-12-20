@@ -221,7 +221,7 @@ struct RootArg
     D3D12_GPU_VIRTUAL_ADDRESS buffer {};
 
     // Constants, shadowed per DWORD. Bit N of constantsMask = DWORD N has been set.
-    std::array<uint32_t, kMaxRootConstants> constants {};
+    size_t constantsSlot = SIZE_MAX;
     uint64_t constantsMask = 0;
 };
 
@@ -230,6 +230,8 @@ struct RootBindings
     ID3D12RootSignature* signature = nullptr;
     std::shared_ptr<const RootSigLayout> layout; // nullptr if the signature wasn't created through our hook
     std::vector<RootArg> args;
+    // Allocate DWORD storage only for root constants, not descriptor tables/views.
+    std::vector<std::array<uint32_t, kMaxRootConstants>> constantValues;
 
     void Bind(ID3D12RootSignature* newSignature, std::shared_ptr<const RootSigLayout> newLayout)
     {
@@ -238,12 +240,14 @@ struct RootBindings
         // Invalidate tags, not the 64-DWORD payload of every reused slot.
         // Restore reads only the field identified by type. Constants also
         // require a set mask bit. resize value-initializes new slots.
+        constantValues.clear();
         const auto oldCount = args.size();
         args.resize(layout ? layout->params.size() : 0);
         for (size_t i = 0; i < std::min(oldCount, args.size()); ++i)
         {
             args[i].type = RootEntryType::Invalid;
             args[i].constantsMask = 0;
+            args[i].constantsSlot = SIZE_MAX;
         }
     }
 
@@ -252,6 +256,7 @@ struct RootBindings
         signature = nullptr;
         layout.reset();
         args.clear();
+        constantValues.clear();
     }
 };
 
@@ -545,7 +550,8 @@ static void RecordRootSignature(ID3D12GraphicsCommandList* commandList, ID3D12Ro
     bindings.Bind(pRootSignature, GetRootSigLayout(pRootSignature));
 }
 
-template <Pipeline P> static RootArg* GetRootArgForWrite(ID3D12GraphicsCommandList* commandList, UINT index)
+template <Pipeline P> static RootArg* GetRootArgForWrite(ID3D12GraphicsCommandList* commandList, UINT index,
+                                                         RootBindings** owner = nullptr)
 {
     if (!ShouldRecord(commandList) || !Config::Instance()->ExtendedStateRestore.value_or_default())
         return nullptr;
@@ -568,10 +574,12 @@ template <Pipeline P> static RootArg* GetRootArgForWrite(ID3D12GraphicsCommandLi
         bindings.args.resize(index + 1);
     }
 
+    if (owner != nullptr)
+        *owner = &bindings;
     return &bindings.args[index];
 }
 
-static void WriteRootConstants(RootArg& arg, UINT destOffset, UINT count, const uint32_t* src)
+static void WriteRootConstants(RootArg& arg, RootBindings& bindings, UINT destOffset, UINT count, const uint32_t* src)
 {
     if (count == 0 || destOffset >= kMaxRootConstants || count > kMaxRootConstants - destOffset)
         return;
@@ -582,7 +590,13 @@ static void WriteRootConstants(RootArg& arg, UINT destOffset, UINT count, const 
         arg.constantsMask = 0;
     }
 
-    std::copy(src, src + count, arg.constants.begin() + destOffset);
+    if (arg.constantsSlot == SIZE_MAX)
+    {
+        arg.constantsSlot = bindings.constantValues.size();
+        bindings.constantValues.emplace_back();
+    }
+    auto& values = bindings.constantValues[arg.constantsSlot];
+    std::copy(src, src + count, values.begin() + destOffset);
 
     const uint64_t bits = (count >= 64) ? ~0ull : ((1ull << count) - 1);
     arg.constantsMask |= bits << destOffset;
@@ -608,17 +622,19 @@ static void RecordRootConstants(ID3D12GraphicsCommandList* commandList, UINT ind
     if (pSrcData == nullptr)
         return;
 
-    if (auto* arg = GetRootArgForWrite<P>(commandList, index))
-        WriteRootConstants(*arg, destOffset, count, static_cast<const uint32_t*>(pSrcData));
+    RootBindings* owner = nullptr;
+    if (auto* arg = GetRootArgForWrite<P>(commandList, index, &owner))
+        WriteRootConstants(*arg, *owner, destOffset, count, static_cast<const uint32_t*>(pSrcData));
 }
 
 template <Pipeline P>
 static void RecordRootConstant(ID3D12GraphicsCommandList* commandList, UINT index, UINT value, UINT destOffset)
 {
-    if (auto* arg = GetRootArgForWrite<P>(commandList, index))
+    RootBindings* owner = nullptr;
+    if (auto* arg = GetRootArgForWrite<P>(commandList, index, &owner))
     {
         const uint32_t v = value;
-        WriteRootConstants(*arg, destOffset, 1, &v);
+        WriteRootConstants(*arg, *owner, destOffset, 1, &v);
     }
 }
 
@@ -1243,12 +1259,15 @@ static void RestoreBindings(ID3D12GraphicsCommandList* cmdList, const RootBindin
             if (auto hook = T::Constants().GetHook())
             {
                 // Restore each contiguous run of DWORDs the game actually set
+                if (arg.constantsSlot >= bindings.constantValues.size())
+                    break;
+                const auto& values = bindings.constantValues[arg.constantsSlot];
                 auto mask = arg.constantsMask;
                 while (mask)
                 {
                     const UINT start = static_cast<UINT>(std::countr_zero(mask));
                     const UINT count = static_cast<UINT>(std::countr_one(mask >> start));
-                    hook(cmdList, i, count, &arg.constants[start], start);
+                    hook(cmdList, i, count, &values[start], start);
                     if (start + count == 64)
                         break;
                     mask &= UINT64_MAX << (start + count);

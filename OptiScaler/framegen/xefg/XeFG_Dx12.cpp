@@ -1082,9 +1082,9 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
         _recoveryOverBytes < 64ull * 1024 * 1024 &&
         std::max(_recoveryUsageBytes, _recoveryAnchorBytes) -
             std::min(_recoveryUsageBytes, _recoveryAnchorBytes) <= 128ull * 1024 * 1024 &&
-        meanMs >= std::max(65.0, 1.30 * _recoveryBaselineMs) &&
-        _optiTimeSum >= std::max(65.0, 1.30 * _recoveryBaselineMs) * _timingSamples &&
-        _recoveryNoPressureFrames * 5 >= _timingSamples * 4 &&
+        meanMs >= std::max(60.0, 1.20 * _recoveryBaselineMs) &&
+        _optiTimeSum >= std::max(60.0, 1.20 * _recoveryBaselineMs) * _timingSamples &&
+        _recoveryNoPressureFrames * 4 >= _timingSamples * 3 &&
         GtxSystemMemoryAllowsProbe())
     {
         ArmRecoveryEpisode(now, "same_epoch_dual_clock");
@@ -1160,22 +1160,22 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
         _recoveryHealthyWindows = 0;
 
     // A bounded Starfield-only probe for a post-transition regression with
-    // no VRAM overage. Require three complete, severe dual-clock windows, a
+    // no VRAM overage. Require four complete, sustained dual-clock windows, a
     // trained baseline, stable allocation and the existing cooldown.
     const auto allocationDelta = std::max(_recoveryUsageBytes, _recoveryAnchorBytes) -
                                  std::min(_recoveryUsageBytes, _recoveryAnchorBytes);
     const bool lowPressure = state.gameName == "Starfield" &&
         Config::Instance()->GTXLabXeFGGapRecovery.value_or_default() &&
         (_recoveryGapMs || _restartEpisode || _sameEpochEpisode) && _recoveryReadyMs &&
-        now - _recoveryReadyMs >= 5000 && now - _recoveryReadyMs <= 90000 &&
+        now - _recoveryReadyMs >= 5000 && now - _recoveryReadyMs <= 180000 &&
         memoryFresh && _recoveryOverBytes < 64ull * 1024 * 1024 &&
         allocationDelta <= 128ull * 1024 * 1024 && _recoveryBaselineSamples >= 6 &&
         GtxSystemMemoryAllowsProbe();
     if (lowPressure && !_recoveryAttempted && valid && _timingSamples >= 24 &&
         _lastTimingReportMs >= _recoveryReadyMs &&
-        _recoveryNoPressureFrames * 5 >= _timingSamples * 4 &&
-        meanMs >= std::max(65.0, 1.30 * _recoveryBaselineMs) &&
-        _optiTimeSum >= std::max(65.0, 1.30 * _recoveryBaselineMs) * _timingSamples)
+        _recoveryNoPressureFrames * 4 >= _timingSamples * 3 &&
+        meanMs >= std::max(60.0, 1.20 * _recoveryBaselineMs) &&
+        _optiTimeSum >= std::max(60.0, 1.20 * _recoveryBaselineMs) * _timingSamples)
     {
         if (!_recoveryLowPressureWindows)
         {
@@ -1185,14 +1185,14 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
         _recoverySlowWindows = 0;
         _recoveryBeforeSum += meanMs * _timingSamples;
         _recoveryBeforeSamples += _timingSamples;
-        if (++_recoveryLowPressureWindows >= 3)
+        if (++_recoveryLowPressureWindows >= 4)
         {
             _recoveryRequested = true;
             _recoveryBeforeMs = _recoveryBeforeSum / _recoveryBeforeSamples;
         }
         LOG_INFO("GTXLab recovery no-pressure probe: epoch={} windows={} requested={} mean_ms={:.2f} paired_slow={}/{} threshold_ms={:.2f}",
                  _recoveryEpoch, _recoveryLowPressureWindows, _recoveryRequested, meanMs,
-                 _recoveryNoPressureFrames, _timingSamples, std::max(65.0, 1.30 * _recoveryBaselineMs));
+                 _recoveryNoPressureFrames, _timingSamples, std::max(60.0, 1.20 * _recoveryBaselineMs));
         return;
     }
     _recoveryLowPressureWindows = 0;
@@ -1272,12 +1272,12 @@ bool XeFG_Dx12::TryPerformanceRecovery()
     const auto now = GetTickCount64();
     const auto allocationDelta = std::max(_recoveryUsageBytes, _recoveryAnchorBytes) -
                                  std::min(_recoveryUsageBytes, _recoveryAnchorBytes);
-    const bool lowPressure = state.gameName == "Starfield" && _recoveryLowPressureWindows >= 3 &&
+    const bool lowPressure = state.gameName == "Starfield" && _recoveryLowPressureWindows >= 4 &&
         Config::Instance()->GTXLabXeFGGapRecovery.value_or_default() &&
         (_recoveryGapMs || _restartEpisode || _sameEpochEpisode) && _recoveryReadyMs &&
-        now - _recoveryReadyMs <= 90000 && allocationDelta <= 128ull * 1024 * 1024 &&
+        now - _recoveryReadyMs <= 180000 && allocationDelta <= 128ull * 1024 * 1024 &&
         _recoveryOverBytes < 64ull * 1024 * 1024 && GtxSystemMemoryAllowsProbe();
-    if (_recoveryLowPressureWindows >= 3 && !lowPressure)
+    if (_recoveryLowPressureWindows >= 4 && !lowPressure)
         return false;
     if (!Config::Instance()->GTXLabXeFGPerformanceRecovery.value_or_default() ||
         state.activeFgInput != FGInput::DLSSG || state.isShuttingDown ||
@@ -1329,7 +1329,7 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
     }
     if (_recoveryBaselineSamples >= 6)
     {
-        const auto moderate = std::max(65.0, 1.30 * _recoveryBaselineMs);
+        const auto moderate = std::max(60.0, 1.20 * _recoveryBaselineMs);
         if (std::isfinite(gameMs) && std::isfinite(optiMs) && gameMs >= moderate && optiMs >= moderate)
             ++_recoveryNoPressureFrames;
     }
