@@ -24,6 +24,44 @@
 std::atomic<std::shared_ptr<LowLatencyTech>> InputCommon::currently_active_tech;
 std::atomic<std::shared_ptr<LowLatencyTech>> InputCommon::xefg_xell;
 
+namespace
+{
+// Before the first publication of a separate XeLL context, its atomic
+// shared_ptr is necessarily empty. Publish this flag FIRST, never clear it.
+// During and after any output change we use the original owning loads.
+std::atomic_bool gGtxAuxPublished { false };
+
+enum class GtxRoute { Present, Marker, Async };
+
+bool GtxSharedOnly(GtxRoute route)
+{
+    if (gGtxAuxPublished.load())
+        return false;
+    struct Counters
+    {
+        ULONGLONG start = GetTickCount64();
+        unsigned presents = 0, markers = 0, asyncCalls = 0;
+    };
+    static thread_local Counters counts;
+    switch (route)
+    {
+    case GtxRoute::Present: ++counts.presents; break;
+    case GtxRoute::Marker: ++counts.markers; break;
+    case GtxRoute::Async: ++counts.asyncCalls; break;
+    }
+    // No clock read on the common event path. The report boundary can
+    // drift across adjacent five-second windows on low-rate threads.
+    if (((counts.presents + counts.markers + counts.asyncCalls) & 31u) == 0 &&
+        GetTickCount64() - counts.start >= 5000)
+    {
+        LOG_INFO("GTXLab V1.7 shared XeLL: thread={} presents={} markers={} async={}", GetCurrentThreadId(),
+                 counts.presents, counts.markers, counts.asyncCalls);
+        counts = Counters {};
+    }
+    return true;
+}
+} // namespace
+
 // The D3D outputs that take the async markers DLSSG would send, OptiScaler's FSR-FG sends them for its presents
 static bool sends_fg_presents(LowLatencyTech* tech)
 {
@@ -550,7 +588,8 @@ bool InputCommon::update_low_latency_tech(IUnknown* pDevice, API api, std::optio
 
     if (activeOutput == desiredMode && api == output_api)
     {
-        delay_deinit = 0;
+        if (delay_deinit.load() != 0)
+            delay_deinit = 0;
         return true;
     }
 
@@ -561,7 +600,8 @@ bool InputCommon::update_low_latency_tech(IUnknown* pDevice, API api, std::optio
     // Another thread can have switched the output while this one waited
     if (activeOutput == desiredMode && api == output_api && currently_active_tech.load() != nullptr)
     {
-        delay_deinit = 0;
+        if (delay_deinit.load() != 0)
+            delay_deinit = 0;
         return true;
     }
 
@@ -676,7 +716,8 @@ InputResult InputCommon::sleep(const InputContext& inputContext, IUnknown* pDevi
     if (inputContext.caller != activeInput)
         return InputResult::UsingDifferentInput;
 
-    presents_without_input = 0;
+    if (presents_without_input.load() != 0)
+        presents_without_input = 0;
 
     if (auto current_tech = currently_active_tech.load())
     {
@@ -713,7 +754,8 @@ InputResult InputCommon::set_marker(const InputContext& inputContext, IUnknown* 
             return InputResult::Ok;
     }
 
-    presents_without_input = 0;
+    if (presents_without_input.load() != 0)
+        presents_without_input = 0;
 
     if (marker_params.marker_type == MarkerType::PRESENT_START)
         last_present_start_frame_id = marker_params.frame_id;
@@ -731,7 +773,7 @@ InputResult InputCommon::set_marker(const InputContext& inputContext, IUnknown* 
         return InputResult::Ok;
 
     // XeFG's own XeLL context follows the game's frames while a Reflex or AntiLag 2 output sleeps
-    if (marker_params.frame_id != 0)
+    if (marker_params.frame_id != 0 && !GtxSharedOnly(GtxRoute::Marker))
     {
         if (auto own = xefg_xell.load())
             own->set_marker(pDevice, marker_params);
@@ -1196,7 +1238,7 @@ void InputCommon::fg_output_present(ID3D12CommandQueue* presentQueue, bool prese
         // GTXLab 0.8X: the shared XeLL route has no separate marker context.
         // Keep queue tracking, but avoid taking an extra reference to the active
         // output on both sides of every generated and real present in this case.
-        if (xefg_xell.load() == nullptr)
+        if (GtxSharedOnly(GtxRoute::Present) || xefg_xell.load() == nullptr)
             return;
 
         auto tech = currently_active_tech.load();
@@ -1359,6 +1401,9 @@ void InputCommon::xefg_marker(void* xellContext, uint32_t frame_id, uint32_t mar
     LOG_TRACE_LOWLATENCY("XeFG {}: {}", magic_enum::enum_name(type), frame_id);
 
     // Only XeFG's own context next to a Reflex or AntiLag 2 output, the XeLL output's context has them already
+    if (GtxSharedOnly(GtxRoute::Async))
+        return;
+
     auto own = xefg_xell.load();
 
     if (own == nullptr || own->get_tech_context() != xellContext)
@@ -1676,6 +1721,7 @@ xell_context_handle_t InputCommon::acquire_xefg_xell(IUnknown* pDevice)
         sleepMode.low_latency_enabled = true;
         xell->set_sleep_mode(&sleepMode);
 
+        gGtxAuxPublished.store(true);
         xefg_xell.store(xell);
         own = xell;
 

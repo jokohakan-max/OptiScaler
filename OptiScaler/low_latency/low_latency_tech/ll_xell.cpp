@@ -10,6 +10,28 @@
 #include <chrono>
 #include <thread>
 
+namespace
+{
+struct GtxSdkSample
+{
+    ULONGLONG cpu = 0, cycles = 0;
+
+    bool read()
+    {
+        FILETIME created {}, exited {}, kernel {}, user {};
+        const auto thread = GetCurrentThread();
+        if (!GetThreadTimes(thread, &created, &exited, &kernel, &user) || !QueryThreadCycleTime(thread, &cycles))
+            return false;
+
+        auto ticks = [](const FILETIME& value) -> ULONGLONG {
+            return (static_cast<ULONGLONG>(value.dwHighDateTime) << 32) | value.dwLowDateTime;
+        };
+        cpu = ticks(kernel) + ticks(user);
+        return true;
+    }
+};
+} // namespace
+
 void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
 {
     // Retain existing low-latency and markers-only conditions.
@@ -20,6 +42,10 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
     {
         ULONGLONG reportMs = GetTickCount64();
         unsigned calls = 0;
+        unsigned timed = 0, invalid = 0, inferredGaps = 0;
+        uint32_t previousId = 0;
+        ULONGLONG cycles = 0, cpuTicks = 0;
+        double wallMs = 0.0;
         unsigned fallbackCalls = 0;
         unsigned inferredCalls = 0;
         unsigned longCalls = 0;
@@ -47,22 +73,22 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
     };
     static thread_local RetryPace pace;
     const auto intervalUs = last_minimum_interval_us.load(std::memory_order_relaxed);
+    auto& cfg = *Config::Instance();
     const bool uncappedByOpti = FrameLimit::targetFps() <= 0.0f;
-    const bool deduplicate = Config::Instance()->GTXLabXeLLDeduplicateSleep.value_or_default() &&
-                             forced_mode && frame_id != 0 && intervalUs == 0 && uncappedByOpti;
+    const bool deduplicate = forced_mode && frame_id != 0 && intervalUs == 0 && uncappedByOpti &&
+                             cfg.GTXLabXeLLDeduplicateSleep.value_or_default();
 
     // Reflex has no explicit sleep frame ID; our inferred ID can remain stale across transitions.
     // Probe a rejected inferred ID after 100 ms. On long loading intervals
     // back off progressively, without altering waits on valid frame IDs.
     // Only suppress repeats of an SDK-rejected ID. For short game pacing intervals,
     // replace the rejected wait with a bounded software wait, never skip a successful SDK wait.
-    const bool cappedGuard = Config::Instance()->GTXLabXeLLCappedInvalidRetryGuard.value_or_default() &&
-                             intervalUs > 0 && intervalUs <= 10000 && uncappedByOpti;
-    const bool guard = Config::Instance()->GTXLabXeLLInvalidRetryGuard.value_or_default() &&
-                       forced_mode && inferred && !fallback && frame_id != 0 && uncappedByOpti &&
-                       (intervalUs == 0 || cappedGuard);
+    const bool cappedGuard = intervalUs > 0 && intervalUs <= 10000 && uncappedByOpti &&
+                             cfg.GTXLabXeLLCappedInvalidRetryGuard.value_or_default();
+    const bool guard = forced_mode && inferred && !fallback && frame_id != 0 && uncappedByOpti &&
+                       (intervalUs == 0 || cappedGuard) && cfg.GTXLabXeLLInvalidRetryGuard.value_or_default();
     const auto invalidTicket = _invalidInferredRetry.load(std::memory_order_relaxed);
-    const bool retryPacing = guard && cappedGuard && Config::Instance()->GTXLabXeLLRetryPacing.value_or_default();
+    const bool retryPacing = guard && cappedGuard && cfg.GTXLabXeLLRetryPacing.value_or_default();
     const bool sameId = guard && invalidTicket && static_cast<uint32_t>(invalidTicket >> 32) == frame_id;
     // On uncapped transitions a stale inferred ID can be rejected for
     // seconds. Back off only after two SDK rejections on the same thread,
@@ -115,10 +141,39 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
     else
     {
         LOG_TRACE_LOWLATENCY("Sleeping with frame_id: {}", frame_id);
+        // Retain the SDK's pacing decision and measure only one call in
+        // eight. Thread times are coarse 100 ns units. Cycles are independent.
+        static thread_local unsigned phase = 0;
+        const bool eligible = forced_mode && inferred && !fallback && !intervalUs && uncappedByOpti && frame_id;
+        if (eligible)
+        {
+            if (stats.previousId && stats.previousId + 1u != frame_id)
+                ++stats.inferredGaps;
+            stats.previousId = frame_id;
+        }
+        else
+            stats.previousId = 0;
+
+        const bool sample = eligible && (++phase & 7u) == 0;
+        GtxSdkSample before, after;
+        const bool measured = sample && before.read();
         const auto start = std::chrono::steady_clock::now();
         const auto result = o_xellSleep(xell_context, frame_id);
         const auto elapsed =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        if (sample)
+        {
+            if (measured && result == XELL_RESULT_SUCCESS && after.read() && after.cpu >= before.cpu &&
+                after.cycles >= before.cycles)
+            {
+                ++stats.timed;
+                stats.wallMs += elapsed;
+                stats.cycles += after.cycles - before.cycles;
+                stats.cpuTicks += after.cpu - before.cpu;
+            }
+            else
+                ++stats.invalid;
+        }
         ++stats.calls;
         if (intervalUs == 0)
         {
@@ -184,6 +239,10 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         LOG_INFO("GTXLab XeLL wait attribution: thread={} zero_calls={} zero_total_ms={:.3f} nonzero_calls={} nonzero_total_ms={:.3f} window_ms={}",
                  GetCurrentThreadId(), stats.zeroIntervalCalls, stats.zeroIntervalMs,
                  stats.cappedCalls, stats.cappedMs, now - stats.reportMs);
+        if (stats.timed || stats.invalid || stats.inferredGaps)
+            LOG_INFO("GTXLab V1.7 XeLL sync: thread={} timed={} wall_ms={:.3f} cpu_ms={:.3f} cycles={} invalid={} inferred_gaps={}",
+                     GetCurrentThreadId(), stats.timed, stats.wallMs, stats.cpuTicks / 10000.0, stats.cycles,
+                     stats.invalid, stats.inferredGaps);
         if (stats.failures != 0)
             LOG_INFO("GTXLab XeLL failure codes: first={} last={} count={} frame={} forced={} interval_us={}",
                      stats.firstFailure, stats.lastFailure, stats.failures, frame_id, forced_mode,

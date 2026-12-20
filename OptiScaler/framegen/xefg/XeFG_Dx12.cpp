@@ -14,6 +14,9 @@
 #include <magic_enum.hpp>
 
 #include <DirectXMath.h>
+#if defined(_M_X64) || defined(__SSE__)
+#include <xmmintrin.h>
+#endif
 #include <cmath>
 #include <filesystem>
 #include <Util.h>
@@ -648,6 +651,7 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
 
 void XeFG_Dx12::CreateContext(ID3D12Device* device, FG_Constants& fgConstants)
 {
+    _projectionValid = false;
     LOG_DEBUG("");
 
     if (device == nullptr)
@@ -732,6 +736,7 @@ void XeFG_Dx12::Activate()
 
 void XeFG_Dx12::Deactivate()
 {
+    _projectionValid = false;
     _submittedGapMs = 0.0;
     LOG_DEBUG("");
 
@@ -1415,6 +1420,11 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
              Config::Instance()->FGXeFGTargetAsCapDMFG.value_or_default(),
              State::Instance().xefgDynamicCapFps, State::Instance().lastFGPresentMs,
              InputCommon::peek_sleep_ms(), _framesToInterpolate);
+    if (_projectionReused || _projectionBuilt)
+    {
+        LOG_INFO("GTXLab XeFG projection: reused={} built={}", _projectionReused, _projectionBuilt);
+        _projectionReused = _projectionBuilt = 0;
+    }
     // A separate line preserves compatibility with the existing benchmark parser.
     DWORD foregroundPid = 0;
     const auto foreground = GetForegroundWindow();
@@ -1472,10 +1482,11 @@ bool XeFG_Dx12::Dispatch()
 
     LOG_DEBUG("_frameCount: {}, willDispatchFrame: {}, fIndex: {}", _frameCount, willDispatchFrame, fIndex);
 
+    auto& cfg = *Config::Instance();
     const auto& ready = _resourceReady[fIndex];
     const auto depthReady = ready.find(FG_ResourceType::Depth);
     const auto velocityReady = ready.find(FG_ResourceType::Velocity);
-    const bool temporalGuard = Config::Instance()->GTXLabXeFGTemporalGuard.value_or_default() &&
+    const bool temporalGuard = cfg.GTXLabXeFGTemporalGuard.value_or_default() &&
                                inputState.activeFgInput == FGInput::DLSSG;
     const bool guardStarfield = temporalGuard && inputState.gameName == "Starfield";
     const auto depthFrame = _depthTaggedFrame[fIndex].load(std::memory_order_acquire);
@@ -1496,14 +1507,14 @@ bool XeFG_Dx12::Dispatch()
         return false;
     }
 
-    auto& state = State::Instance();
+    auto& state = inputState;
 
     if (XeFGProxy::SetUiCompositionState() != nullptr &&
-        Config::Instance()->FGXeFGUIComposition.value_or_default() != _uiComposition && IsUsingHudless(fIndex) &&
+        cfg.FGXeFGUIComposition.value_or_default() != _uiComposition && IsUsingHudless(fIndex) &&
         GetTickCount64() >= _uiRetryAfterMs)
     {
         // Do not commit a UI composition change until XeFG accepts it.
-        const bool requestedUi = Config::Instance()->FGXeFGUIComposition.value_or_default();
+        const bool requestedUi = cfg.FGXeFGUIComposition.value_or_default();
 
         auto uiState =
             requestedUi ? XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_ENABLED : XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_DISABLED;
@@ -1531,15 +1542,15 @@ bool XeFG_Dx12::Dispatch()
 
     if (XeFGProxy::SetNumInterpolatedFrames() != nullptr)
     {
-        if (Config::Instance()->FGXeFGInterpolationCount.value_or_default() > _maxInterpolationCount)
+        if (cfg.FGXeFGInterpolationCount.value_or_default() > _maxInterpolationCount)
         {
-            Config::Instance()->FGXeFGInterpolationCount = _maxInterpolationCount;
+            cfg.FGXeFGInterpolationCount = _maxInterpolationCount;
             LOG_WARN("Requested interpolation count is higher than max supported, setting to max: {}",
                      _maxInterpolationCount);
         }
 
         int targetCount = std::clamp(
-            Config::Instance()->FGInterpolationCount(Config::Instance()->FGXeFGInterpolationCount.value_or_default()),
+            cfg.FGInterpolationCount(cfg.FGXeFGInterpolationCount.value_or_default()),
             1, std::max(_maxInterpolationCount, 1));
 
         // Dynamic MFG, the game's wait in the present path is its last present
@@ -1557,7 +1568,7 @@ bool XeFG_Dx12::Dispatch()
 
         // Optional live 4x <-> 3x. Never change the configured count or capacity.
         const bool eligible = guardStarfield && !dynamic.dynamic && !dynamic.generationOff &&
-                              !Config::Instance()->FGFollowsGame() && targetCount == 3 &&
+                              !cfg.FGFollowsGame() && targetCount == 3 &&
                               (_framesToInterpolate == 3 || _framesToInterpolate == 2);
         const bool pressed = eligible && (GetAsyncKeyState(VK_F6) & 0x8000) &&
                              (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_MENU) & 0x8000);
@@ -1673,7 +1684,7 @@ bool XeFG_Dx12::Dispatch()
     // retry failures and reapply after context creation or FG activation.
     if (auto enableDebug = XeFGProxy::EnableDebugFeature(); enableDebug != nullptr)
     {
-        const bool debugTag = Config::Instance()->FGXeFGDebugView.value_or_default();
+        const bool debugTag = cfg.FGXeFGDebugView.value_or_default();
         const bool debugOnly = state.fgOnlyGenerated;
         if (!_appliedDebugTag.has_value() || _appliedDebugTag.value() != debugTag)
         {
@@ -1726,7 +1737,7 @@ bool XeFG_Dx12::Dispatch()
 
     auto cameraNear = _cameraNear[fIndex];
     auto cameraFar = _cameraFar[fIndex];
-    if (Config::Instance()->FGXeFGDepthInverted.value_or_default())
+    if (cfg.FGXeFGDepthInverted.value_or_default())
         std::swap(cameraNear, cameraFar);
 
     if (_infiniteDepth && cameraFar > cameraNear)
@@ -1743,21 +1754,49 @@ bool XeFG_Dx12::Dispatch()
         if (XMScalarNearEqual(cameraNear, cameraFar, 0.00001f))
             cameraFar++;
 
-        GTXLabCamera::Projection limit {};
-        const bool useLimit = guardStarfield && GTXLabCamera::Infinite(cameraNear, cameraFar, limit);
-        auto projectionMatrix = XMMatrixPerspectiveFovLH(_cameraVFov[fIndex], _cameraAspectRatio[fIndex],
-                                                         useLimit ? 1.f : cameraNear, useLimit ? 2.f : cameraFar);
-        if (useLimit)
+        // GTXLab Y. The projection depends on the lens and adjusted depth planes only.
+        // Reuse the exact submitted bytes while turning. View, cuts, jitter and motion
+        // vectors remain live. Include rounding, DAZ and FTZ bits, excluding status flags.
+        const float fov = _cameraVFov[fIndex];
+        const float aspect = _cameraAspectRatio[fIndex];
+        uint32_t mathMode = 0;
+#if defined(_M_X64) || defined(__SSE__)
+        mathMode = _mm_getcsr() & 0xffc0u;
+#endif
+        const uint32_t key[] = { GTXLabCamera::Bits(fov), GTXLabCamera::Bits(aspect),
+                                 GTXLabCamera::Bits(cameraNear), GTXLabCamera::Bits(cameraFar), mathMode };
+        static_assert(sizeof(key) == sizeof(_projectionKey));
+        static_assert(sizeof(constData.projectionMatrix) == sizeof(_projectionData));
+        if (guardStarfield && _projectionValid && std::memcmp(key, _projectionKey, sizeof(key)) == 0)
         {
-            projectionMatrix.r[2] = XMVectorSet(0.f, 0.f, limit.scale, 1.f);
-            projectionMatrix.r[3] = XMVectorSet(0.f, 0.f, limit.offset, 0.f);
-            if (!_reportedInfiniteProjection)
+            memcpy(constData.projectionMatrix, _projectionData, sizeof(_projectionData));
+            ++_projectionReused;
+        }
+        else
+        {
+            GTXLabCamera::Projection limit {};
+            const bool useLimit = guardStarfield && GTXLabCamera::Infinite(cameraNear, cameraFar, limit);
+            auto projectionMatrix = XMMatrixPerspectiveFovLH(fov, aspect, useLimit ? 1.f : cameraNear,
+                                                             useLimit ? 2.f : cameraFar);
+            if (useLimit)
             {
-                LOG_INFO("GTXLab XeFG finite projection for infinite depth, reversed={}", limit.scale == 0.f);
-                _reportedInfiniteProjection = true;
+                projectionMatrix.r[2] = XMVectorSet(0.f, 0.f, limit.scale, 1.f);
+                projectionMatrix.r[3] = XMVectorSet(0.f, 0.f, limit.offset, 0.f);
+                if (!_reportedInfiniteProjection)
+                {
+                    LOG_INFO("GTXLab XeFG finite projection for infinite depth, reversed={}", limit.scale == 0.f);
+                    _reportedInfiniteProjection = true;
+                }
+            }
+            memcpy(constData.projectionMatrix, projectionMatrix.r, sizeof(projectionMatrix));
+            if (guardStarfield)
+            {
+                memcpy(_projectionKey, key, sizeof(key));
+                memcpy(_projectionData, constData.projectionMatrix, sizeof(_projectionData));
+                _projectionValid = true;
+                ++_projectionBuilt;
             }
         }
-        memcpy(constData.projectionMatrix, projectionMatrix.r, sizeof(projectionMatrix));
     }
     else
     {
@@ -1769,12 +1808,13 @@ bool XeFG_Dx12::Dispatch()
     constData.motionVectorScaleX = _mvScaleX[fIndex];
     constData.motionVectorScaleY = _mvScaleY[fIndex];
 
-    if (!Config::Instance()->FGSkipReset.value_or_default())
+    const bool skipReset = cfg.FGSkipReset.value_or_default();
+    if (!skipReset)
         constData.resetHistory = _reset[fIndex];
     else
         constData.resetHistory = false;
 
-    const auto timingSource = Config::Instance()->FTInput.value_or_default();
+    const auto timingSource = cfg.FTInput.value_or_default();
     switch (timingSource)
     {
     case FrameTimeSource::Input:
@@ -1806,7 +1846,7 @@ bool XeFG_Dx12::Dispatch()
     }
     // GTXLab: a skipped dispatch already advanced the frame ID. Do not
     // interpolate across that missing input frame. Never reuse stale vectors.
-    if (_resetAfterMissingInputs && !Config::Instance()->FGSkipReset.value_or_default())
+    if (_resetAfterMissingInputs && !skipReset)
     {
         constData.resetHistory = true;
         LOG_INFO("GTXLab: XeFG history reset after missing depth or motion vectors");
@@ -1821,7 +1861,7 @@ bool XeFG_Dx12::Dispatch()
     bool rememberGap = false;
     if (previousGap && guardStarfield && sequential && timingSource == FrameTimeSource::Input &&
         !timingFallback && !constData.resetHistory && !_resetAfterMissingInputs && !_reset[fIndex] &&
-        !Config::Instance()->FGSkipReset.value_or_default() && !state.GtxUpscalerTransitionPending() &&
+        !skipReset && !state.GtxUpscalerTransitionPending() &&
         !(haveBasis && cameraDirection.Cut(_submittedForward)) &&
         GTXLabRestart::Echo(previousGap, rawTimingMs, _presentIntervalMs, state.lastFGFrameTime))
     {
@@ -1846,7 +1886,7 @@ bool XeFG_Dx12::Dispatch()
             LOG_INFO("GTXLab XeFG stale timing corrected: repeated={:.2f} fresh_present={:.2f}",
                      rawTimingMs, _presentIntervalMs);
     }
-    if (timingSource != FrameTimeSource::Zero && !Config::Instance()->FGSkipReset.value_or_default() &&
+    if (timingSource != FrameTimeSource::Zero && !skipReset &&
         !constData.resetHistory && std::isfinite(constData.frameRenderTime) &&
         constData.frameRenderTime >= longFrameGapMs)
     {
@@ -1863,7 +1903,7 @@ bool XeFG_Dx12::Dispatch()
     const bool presentGap = timingSource != FrameTimeSource::Zero && std::isfinite(_presentIntervalMs) &&
                             _presentIntervalMs >= longFrameGapMs;
     if (temporalGuard && !constData.resetHistory && _lastSubmittedInput != 0 && (skipped || presentGap) &&
-        !Config::Instance()->FGSkipReset.value_or_default() && inputState.gameName == "Starfield")
+        !skipReset && inputState.gameName == "Starfield")
     {
         constData.resetHistory = true;
         rememberGap = sequential && presentGap && timingSource == FrameTimeSource::Input && !timingFallback;
@@ -1874,7 +1914,7 @@ bool XeFG_Dx12::Dispatch()
     // Only after eight consecutive clean submissions. Suppress stale interpolation
     // on a camera cut larger than 60 degrees within one application frame.
     if (haveBasis && sequential && _sequentialInputs >= armAfter && !constData.resetHistory &&
-        !Config::Instance()->FGSkipReset.value_or_default() && cameraDirection.Cut(_submittedForward))
+        !skipReset && cameraDirection.Cut(_submittedForward))
     {
         constData.resetHistory = true;
         LOG_INFO("GTXLab XeFG camera cut reset: frame={}", willDispatchFrame);
@@ -1939,12 +1979,12 @@ bool XeFG_Dx12::Dispatch()
             auto calculatedLeft =
                 ((int) state.currentSwapchainDesc.BufferDesc.Width - (int) _interpolationWidth[fIndex]) / 2;
             if (calculatedLeft > 0)
-                left = Config::Instance()->FGRectLeft.value_or(_interpolationLeft[fIndex].value_or(calculatedLeft));
+                left = cfg.FGRectLeft.value_or(_interpolationLeft[fIndex].value_or(calculatedLeft));
 
             auto calculatedTop =
                 ((int) state.currentSwapchainDesc.BufferDesc.Height - (int) _interpolationHeight[fIndex]) / 2;
             if (calculatedTop > 0)
-                top = Config::Instance()->FGRectTop.value_or(_interpolationTop[fIndex].value_or(calculatedTop));
+                top = cfg.FGRectTop.value_or(_interpolationTop[fIndex].value_or(calculatedTop));
         }
 
         LOG_DEBUG("SwapChain Res: {}x{}, Interpolation Res: {}x{}", state.currentSwapchainDesc.BufferDesc.Width,
@@ -1954,11 +1994,11 @@ bool XeFG_Dx12::Dispatch()
         xefg_swapchain_d3d12_resource_data_t backbuffer = {};
         backbuffer.type = XEFG_SWAPCHAIN_RES_BACKBUFFER;
         backbuffer.validity = XEFG_SWAPCHAIN_RV_UNTIL_NEXT_PRESENT;
-        backbuffer.resourceBase = { (UINT) Config::Instance()->FGRectLeft.value_or(left),
-                                    (UINT) Config::Instance()->FGRectTop.value_or(top) };
+        backbuffer.resourceBase = { (UINT) cfg.FGRectLeft.value_or(left),
+                                    (UINT) cfg.FGRectTop.value_or(top) };
         backbuffer.resourceSize = { static_cast<uint32_t>(
-                                        Config::Instance()->FGRectWidth.value_or(_interpolationWidth[fIndex])),
-                                    (UINT) Config::Instance()->FGRectHeight.value_or(_interpolationHeight[fIndex]) };
+                                        cfg.FGRectWidth.value_or(_interpolationWidth[fIndex])),
+                                    (UINT) cfg.FGRectHeight.value_or(_interpolationHeight[fIndex]) };
 
         result = XeFGProxy::D3D12TagFrameResource()(_swapChainContext, (ID3D12CommandList*) 1, frameId, &backbuffer);
 
@@ -2405,7 +2445,7 @@ bool XeFG_Dx12::Present()
     // the SDK must not try to interpolate a second present using the consumed tags.
     // Use the existing waiting-for-new-frame recovery only on the Streamline input path.
     // Other Dispatch failure paths already deactivate or pause the SDK.
-    if (Config::Instance()->GTXLabXeFGFreshPresentGuard.value_or_default() && !dispatched &&
+    if (!dispatched && Config::Instance()->GTXLabXeFGFreshPresentGuard.value_or_default() &&
         State::Instance().activeFgInput == FGInput::DLSSG &&
         IsGenerating() && !_generationOff &&
         (Config::Instance()->GTXLabXeFGTemporalGuard.value_or_default() ||
@@ -2495,11 +2535,6 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
         }
     }
 
-    if ((type == FG_ResourceType::Depth || type == FG_ResourceType::Velocity) && _frameResources[fIndex].contains(type))
-    {
-        return false;
-    }
-
     if (inputResource->cmdList == nullptr && inputResource->validity == FG_ResourceValidity::ValidNow)
     {
         LOG_ERROR("{}, validity == ValidNow but cmdList is nullptr!", magic_enum::enum_name(type));
@@ -2512,21 +2547,26 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
         return false;
     }
 
-    auto fResource = &_frameResources[fIndex][type];
-    fResource->type = type;
-    fResource->state = inputResource->state;
-    fResource->validity = inputResource->validity;
-    fResource->resource = inputResource->resource;
-    fResource->top = inputResource->top;
-    fResource->left = inputResource->left;
-    fResource->width = inputResource->width;
-    fResource->height = inputResource->height;
-    fResource->cmdList = inputResource->cmdList;
-    fResource->flip = inputResource->flip;
-
-    // A new resource for the slot, its old copy is stale. A re-tag passes the slot itself
+    // One lookup under the existing slot lock. A second depth or velocity tag
+    // must still fail. Re-tagging a slot keeps its own descriptor and copy.
+    auto [slot, inserted] = _frameResources[fIndex].try_emplace(type);
+    if (!inserted && (type == FG_ResourceType::Depth || type == FG_ResourceType::Velocity))
+        return false;
+    auto* fResource = &slot->second;
     if (inputResource != fResource)
+    {
+        fResource->type = type;
+        fResource->state = inputResource->state;
+        fResource->validity = inputResource->validity;
+        fResource->resource = inputResource->resource;
+        fResource->top = inputResource->top;
+        fResource->left = inputResource->left;
+        fResource->width = inputResource->width;
+        fResource->height = inputResource->height;
+        fResource->cmdList = inputResource->cmdList;
+        fResource->flip = inputResource->flip;
         fResource->copy = nullptr;
+    }
 
     // A re-tag at dispatch passes the slot, it's flipped already
     auto willFlip = inputResource != fResource && WillFlip(fResource);

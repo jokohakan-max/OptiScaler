@@ -58,13 +58,17 @@ inline int FrameLimit::combined_sleep(int64_t ns)
 float FrameLimit::targetFps()
 {
     auto& state = State::Instance();
-    auto fpsLimit = Config::Instance()->FramerateLimit.value_or_default();
+    auto& cfg = *Config::Instance();
+    const auto fpsLimit = cfg.FramerateLimit.value_or_default();
 
-    if (auto fg = state.currentFG; fg != nullptr && fg->IsActive() && !fg->IsPaused() &&
-                                   state.activeFgOutput == FGOutput::XeFG &&
-                                   Config::Instance()->FGXeFGDynamicMFG.value_or_default() &&
-                                   Config::Instance()->FGXeFGTargetAsCapDMFG.value_or_default() &&
-                                   !Config::Instance()->FGFollowsGame() && state.xefgDynamicCapFps > 0.0f &&
+    // A fixed multiplier cannot contribute a dynamic target. Avoid acquiring
+    // the FG instance and querying its state for each limiter/sleep probe.
+    if (state.activeFgOutput != FGOutput::XeFG || !cfg.FGXeFGDynamicMFG.value_or_default() ||
+        !cfg.FGXeFGTargetAsCapDMFG.value_or_default())
+        return fpsLimit;
+
+    if (auto fg = state.currentFG; fg != nullptr && fg->IsActive() && !fg->IsPaused() && !cfg.FGFollowsGame() &&
+                                   state.xefgDynamicCapFps > 0.0f &&
                                    (fpsLimit <= 0.0f || state.xefgDynamicCapFps < fpsLimit))
     {
         return state.xefgDynamicCapFps;

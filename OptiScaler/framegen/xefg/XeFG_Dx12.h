@@ -108,6 +108,12 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     GTXLabCamera::Switch _combatSwitch {};
     bool _reportedInfiniteProjection = false;
     bool _reportedCameraBasis = false;
+
+    // Private to this context. A projection value only, never a frame, resource or view.
+    uint32_t _projectionKey[5] {};
+    float _projectionData[16] {};
+    bool _projectionValid = false;
+    unsigned _projectionReused = 0, _projectionBuilt = 0;
     void SetGenerationOff(bool off); // Dynamic MFG 1X
 
     std::unique_ptr<DI_Dx12> _depthInvert;
