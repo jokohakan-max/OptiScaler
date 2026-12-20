@@ -78,6 +78,7 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     unsigned _recoveryAfterSamples = 0, _recoveryAfterWindows = 0;
     int _recoveryInterpolationCount = -1;
     bool _recoveryInterrupted = false;
+    bool _sameEpochEpisode = false;
     void ClearRecoveryHistory(const char* reason);
     void ArmRecoveryEpisode(ULONGLONG now, const char* reason);
     void ObserveRecoveryTransition();

@@ -889,6 +889,7 @@ void XeFG_Dx12::ClearRecoveryHistory(const char* reason)
     _recoveryInterpolationCount = -1;
     _recoveryHoldMs = 0;
     _restartEpisode = false;
+    _sameEpochEpisode = false;
 }
 
 void XeFG_Dx12::ArmRecoveryEpisode(ULONGLONG now, const char* reason)
@@ -904,6 +905,7 @@ void XeFG_Dx12::ArmRecoveryEpisode(ULONGLONG now, const char* reason)
         _recoveryHoldMs = 0;
     }
     _restartEpisode = false;
+    _sameEpochEpisode = false;
     _recoveryStartedMs = now;
     _recoveryReadyMs = 0;
     _recoveryAttemptMs = 0;
@@ -945,6 +947,7 @@ void XeFG_Dx12::ObserveRecoveryTransition()
             ClearRecoveryHistory("upscaler_changed");
         _recoveryInterrupted = true;
         _recoveryGapMs = 0;
+        _sameEpochEpisode = false;
         // Do not freeze an untrained baseline during startup feature creation.
         if (_recoveryBaselineSamples >= 3)
             ArmRecoveryEpisode(now, "upscaler_release");
@@ -980,6 +983,19 @@ void XeFG_Dx12::ObserveRecoveryTransition()
     if (_recoveryStartedMs != 0 && _recoveryReadyMs == 0 &&
         !state.GtxUpscalerTransitionPending())
         _recoveryReadyMs = now;
+}
+
+// Do not add a reset to an actively memory-starved system. This is a
+// read-only system-wide guard, not a measurement of process hard faults.
+static bool GtxSystemMemoryAllowsProbe()
+{
+    MEMORYSTATUSEX memory {};
+    memory.dwLength = sizeof(memory);
+    if (!GlobalMemoryStatusEx(&memory))
+        return false;
+    constexpr ULONGLONG MiB = 1024ull * 1024ull;
+    return memory.ullAvailPhys >= std::max(768ull * MiB, memory.ullTotalPhys / 20) &&
+           memory.ullTotalPageFile > 0 && memory.ullAvailPageFile >= memory.ullTotalPageFile / 20;
 }
 
 void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, bool foreground)
@@ -1060,6 +1076,27 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
         meanMs >= threshold)
         ArmRecoveryEpisode(now, "memory_growth");
 
+    if (_recoveryStartedMs == 0 && state.gameName == "Starfield" &&
+        Config::Instance()->GTXLabXeFGGapRecovery.value_or_default() &&
+        valid && _recoveryBaselineSamples >= 6 && _timingSamples >= 24 &&
+        _recoveryOverBytes < 64ull * 1024 * 1024 &&
+        std::max(_recoveryUsageBytes, _recoveryAnchorBytes) -
+            std::min(_recoveryUsageBytes, _recoveryAnchorBytes) <= 128ull * 1024 * 1024 &&
+        meanMs >= std::max(65.0, 1.30 * _recoveryBaselineMs) &&
+        _optiTimeSum >= std::max(65.0, 1.30 * _recoveryBaselineMs) * _timingSamples &&
+        _recoveryNoPressureFrames * 5 >= _timingSamples * 4 &&
+        GtxSystemMemoryAllowsProbe())
+    {
+        ArmRecoveryEpisode(now, "same_epoch_dual_clock");
+        if (_recoveryStartedMs == now)
+        {
+            _sameEpochEpisode = true;
+            _recoveryGapMs = 0;
+            _recoveryReadyMs = now;
+            return; // only subsequent complete windows may request action
+        }
+    }
+
     if (_recoveryStartedMs == 0)
     {
         if (valid && memoryFresh)
@@ -1112,6 +1149,7 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
         {
             LOG_INFO("GTXLab recovery cleared: gameplay returned near baseline");
             _recoveryStartedMs = _recoveryReadyMs = 0;
+            _sameEpochEpisode = false;
             _recoveryRequested = false;
             _recoverySlowWindows = _recoveryHealthyWindows = 0;
             _recoveryLowPressureWindows = 0;
@@ -1128,10 +1166,11 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
                                  std::min(_recoveryUsageBytes, _recoveryAnchorBytes);
     const bool lowPressure = state.gameName == "Starfield" &&
         Config::Instance()->GTXLabXeFGGapRecovery.value_or_default() &&
-        (_recoveryGapMs || _restartEpisode) && _recoveryReadyMs &&
+        (_recoveryGapMs || _restartEpisode || _sameEpochEpisode) && _recoveryReadyMs &&
         now - _recoveryReadyMs >= 5000 && now - _recoveryReadyMs <= 90000 &&
         memoryFresh && _recoveryOverBytes < 64ull * 1024 * 1024 &&
-        allocationDelta <= 128ull * 1024 * 1024 && _recoveryBaselineSamples >= 6;
+        allocationDelta <= 128ull * 1024 * 1024 && _recoveryBaselineSamples >= 6 &&
+        GtxSystemMemoryAllowsProbe();
     if (lowPressure && !_recoveryAttempted && valid && _timingSamples >= 24 &&
         _lastTimingReportMs >= _recoveryReadyMs &&
         _recoveryNoPressureFrames * 5 >= _timingSamples * 4 &&
@@ -1235,9 +1274,9 @@ bool XeFG_Dx12::TryPerformanceRecovery()
                                  std::min(_recoveryUsageBytes, _recoveryAnchorBytes);
     const bool lowPressure = state.gameName == "Starfield" && _recoveryLowPressureWindows >= 3 &&
         Config::Instance()->GTXLabXeFGGapRecovery.value_or_default() &&
-        (_recoveryGapMs || _restartEpisode) && _recoveryReadyMs &&
+        (_recoveryGapMs || _restartEpisode || _sameEpochEpisode) && _recoveryReadyMs &&
         now - _recoveryReadyMs <= 90000 && allocationDelta <= 128ull * 1024 * 1024 &&
-        _recoveryOverBytes < 64ull * 1024 * 1024;
+        _recoveryOverBytes < 64ull * 1024 * 1024 && GtxSystemMemoryAllowsProbe();
     if (_recoveryLowPressureWindows >= 3 && !lowPressure)
         return false;
     if (!Config::Instance()->GTXLabXeFGPerformanceRecovery.value_or_default() ||
@@ -1287,6 +1326,9 @@ void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs
         const auto slow = std::max(90.0, 1.5 * _recoveryBaselineMs);
         if (gameMs >= slow && optiMs >= slow)
             ++_recoverySlowFrames;
+    }
+    if (_recoveryBaselineSamples >= 6)
+    {
         const auto moderate = std::max(65.0, 1.30 * _recoveryBaselineMs);
         if (std::isfinite(gameMs) && std::isfinite(optiMs) && gameMs >= moderate && optiMs >= moderate)
             ++_recoveryNoPressureFrames;
@@ -1566,7 +1608,14 @@ bool XeFG_Dx12::Dispatch()
         {
             res->validity = FG_ResourceValidity::UntilPresentFromDispatch;
             res->frameIndex = fIndex;
-            SetResource(res);
+            if (!SetResource(res) && guardStarfield)
+            {
+                _resetAfterMissingInputs = true;
+                UpdateTarget();
+                Deactivate();
+                LOG_WARN("GTXLab XeFG rejected hudless retag: frame={}", willDispatchFrame);
+                return false;
+            }
         }
     }
 
