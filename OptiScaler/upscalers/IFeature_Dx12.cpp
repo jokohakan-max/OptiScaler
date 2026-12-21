@@ -87,6 +87,9 @@ void IFeature_Dx12::ForwardMotionDepth(ID3D12GraphicsCommandList* list, ID3D12Re
 
 void IFeature_Dx12::RestoreBarriers(ID3D12GraphicsCommandList* InCommandList)
 {
+    if (_barrierTransitions.empty())
+        return;
+
     // Submit consecutive restore transitions together, retaining reverse order.
     // No dispatch or other GPU operation occurs between these transitions.
     std::array<D3D12_RESOURCE_BARRIER, 16> batch {};
@@ -523,7 +526,7 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     ID3D12Resource* paramOutput = nullptr;
     ID3D12Resource* paramMotion = nullptr;
     InParameters->Get(NVSDK_NGX_Parameter_Output, &paramOutput);
-    InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, &paramMotion);
+    const auto motionResult = InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, &paramMotion);
 
     // GTXLab: FFX reads all input subrects in GetRenderResolution before
     // consuming them. Preflight only the output placement for this backend.
@@ -549,8 +552,14 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     ID3D12Resource* paramDepth = nullptr;
     // Keep the pre-evaluation resource snapshot for all active sharpening
     // passes, including a live shader change; skip it when no RCAS pass runs.
+    RcasFrameInputs frameInputs;
     if (useRcas)
-        InParameters->Get(NVSDK_NGX_Parameter_Depth, &paramDepth);
+    {
+        if (InParameters->Get(NVSDK_NGX_Parameter_Depth, &paramDepth) == NVSDK_NGX_Result_Success)
+            frameInputs.depth = paramDepth;
+        if (motionResult == NVSDK_NGX_Result_Success)
+            frameInputs.motion = paramMotion;
+    }
 
     // Order is important as that's the order of shader dispatch
     // At most five passes: scaling, sharpening, magnifier, subrect placement and padding crop.
@@ -637,8 +646,16 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
         _sharpness = _actualSharpness.value_or(_sharpness);
         _actualSharpness.reset();
 
-        InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_X, &rcasConstants.MvScaleX);
-        InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &rcasConstants.MvScaleY);
+        if (frameInputs.haveScale)
+        {
+            rcasConstants.MvScaleX = frameInputs.scaleX;
+            rcasConstants.MvScaleY = frameInputs.scaleY;
+        }
+        else
+        {
+            InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_X, &rcasConstants.MvScaleX);
+            InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &rcasConstants.MvScaleY);
+        }
 
         // GTXLab: only depth-aware sharpening consumes camera planes and depth.
         const auto shader = Config::Instance()->SharpnessShader.value_or_default();
@@ -825,6 +842,10 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     auto evalResult = [&]()
     {
         GTXLabFsrResidency::Dispatch scope;
+        // Direct FFX sharpening changes only output and sharpness. Reuse
+        // successful reads of untouched keys, never the substituted target.
+        if (directInput && !padding)
+            return EvaluateWithRcas(InCommandList, InParameters, frameInputs);
         return EvaluateInternal(InCommandList, InParameters);
     }();
 

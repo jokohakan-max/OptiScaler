@@ -56,6 +56,12 @@ bool FFXFeatureDx12::InitInternal(ID3D12GraphicsCommandList* InCommandList, NVSD
 
 bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters)
 {
+    return EvaluateInternal(InCommandList, InParameters, nullptr);
+}
+
+bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters,
+                                      RcasFrameInputs* inputs)
+{
     LOG_FUNC();
 
     auto& cfg = *Config::Instance();
@@ -65,7 +71,8 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
     params.flags = 0;
 
-    if (cfg.FsrDebugView.value_or_default())
+    const bool debugView = cfg.FsrDebugView.value_or_default();
+    if (debugView)
     {
         params.flags |= FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW;
     }
@@ -84,8 +91,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     // Force enable RCAS when in FSR4 debug view mode
     // it crashes when sharpening is disabled
     // Debug view expects RCAS output (now sure why)
-    if (Version() >= feature_version { 4, 0, 2 } && cfg.FsrDebugView.value_or_default() &&
-        !params.enableSharpening)
+    if (Version() >= feature_version { 4, 0, 2 } && debugView && !params.enableSharpening)
     {
         params.enableSharpening = true;
         params.sharpness = 0.01f;
@@ -174,7 +180,9 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         if (pendingMotion != computeRead)
             ForwardBarrier(InCommandList, paramVelocity, pendingMotion, computeRead);
     };
-    if (InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, &paramVelocity) != NVSDK_NGX_Result_Success)
+    if (inputs && inputs->motion)
+        paramVelocity = inputs->motion;
+    else if (InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, &paramVelocity) != NVSDK_NGX_Result_Success)
         InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, (void**) &paramVelocity);
 
     if (paramVelocity)
@@ -241,7 +249,9 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     }
 
     ID3D12Resource* paramDepth = nullptr;
-    if (InParameters->Get(NVSDK_NGX_Parameter_Depth, &paramDepth) != NVSDK_NGX_Result_Success)
+    if (inputs && inputs->depth)
+        paramDepth = inputs->depth;
+    else if (InParameters->Get(NVSDK_NGX_Parameter_Depth, &paramDepth) != NVSDK_NGX_Result_Success)
         InParameters->Get(NVSDK_NGX_Parameter_Depth, (void**) &paramDepth);
 
     if (paramDepth)
@@ -434,10 +444,17 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     {
         LOG_WARN("Can't get motion vector scales!");
     }
+    else if (inputs)
+    {
+        inputs->scaleX = params.motionVectorScale.x;
+        inputs->scaleY = params.motionVectorScale.y;
+        inputs->haveScale = true;
+    }
 
     LOG_DEBUG("Sharpness: {0}", params.sharpness);
 
-    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
+    const bool useFsrInput = cfg.FsrUseFsrInputValues.value_or_default();
+    if (!useFsrInput ||
         InParameters->Get("FSR.cameraNear", &params.cameraNear) != NVSDK_NGX_Result_Success)
     {
         if (DepthInverted())
@@ -446,7 +463,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
             params.cameraNear = cfg.FsrCameraNear.value_or_default();
     }
 
-    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
+    if (!useFsrInput ||
         InParameters->Get("FSR.cameraFar", &params.cameraFar) != NVSDK_NGX_Result_Success)
     {
         if (DepthInverted())
@@ -455,7 +472,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
             params.cameraFar = cfg.FsrCameraFar.value_or_default();
     }
 
-    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
+    if (!useFsrInput ||
         InParameters->Get(OptiKeys::FSR_CameraFovVertical, &params.cameraFovAngleVertical) != NVSDK_NGX_Result_Success)
     {
         if (cfg.FsrVerticalFov.has_value())
@@ -470,7 +487,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
             params.cameraFovAngleVertical = GetRadiansFromDeg(60);
     }
 
-    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
+    if (!useFsrInput ||
         InParameters->Get("FSR.frameTimeDelta", &params.frameTimeDelta) != NVSDK_NGX_Result_Success)
     {
         if (InParameters->Get(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, &params.frameTimeDelta) !=
@@ -481,7 +498,7 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
 
     LOG_DEBUG("FrameTimeDeltaInMsec: {0}", params.frameTimeDelta);
 
-    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
+    if (!useFsrInput ||
         InParameters->Get("FSR.viewSpaceToMetersFactor", &params.viewSpaceToMetersFactor) != NVSDK_NGX_Result_Success)
         params.viewSpaceToMetersFactor = 0.0f;
 

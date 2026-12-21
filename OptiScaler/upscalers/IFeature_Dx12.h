@@ -158,6 +158,21 @@ class IFeature_Dx12 : public virtual IFeature
     virtual bool InitInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters) = 0;
     virtual bool EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters) = 0;
 
+    // Borrowed for one FFX evaluation only. No resource survives this call.
+    struct RcasFrameInputs
+    {
+        ID3D12Resource* motion = nullptr;
+        ID3D12Resource* depth = nullptr;
+        float scaleX = 0.0f, scaleY = 0.0f;
+        bool haveScale = false;
+    };
+
+    virtual bool EvaluateWithRcas(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* parameters,
+                                  RcasFrameInputs&)
+    {
+        return EvaluateInternal(list, parameters);
+    }
+
   public:
     bool Init(ID3D12Device* InDevice, ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters);
     bool Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters);

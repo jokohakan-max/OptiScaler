@@ -381,15 +381,43 @@ static CommandListState* GetCmdListState(ID3D12GraphicsCommandList* commandList,
     if (lastState != nullptr && lastList == commandList)
         return lastState;
 
+    // Interleaved recording can alternate several lists per thread. Keep
+    // three displaced positive entries under the same append-only lifetime
+    // rule. The keys are compared only, never dereferenced or AddRef'd.
+    struct Entry
+    {
+        ID3D12GraphicsCommandList* list;
+        CommandListState* state;
+    };
+    static thread_local Entry cold[3] {};
+    static thread_local unsigned replace = 0;
+    for (auto& slot : cold)
+    {
+        if (slot.list == commandList && slot.state != nullptr)
+        {
+            std::swap(lastList, slot.list);
+            std::swap(lastState, slot.state);
+            return lastState;
+        }
+    }
+
+    const auto remember = [commandList](CommandListState* state)
+    {
+        if (state != nullptr)
+        {
+            cold[replace] = { lastList, lastState };
+            replace = (replace + 1u) % 3u;
+            lastList = commandList;
+            lastState = state;
+        }
+        return state;
+    };
+
     {
         std::shared_lock<std::shared_mutex> lock(s_cmdListStatesMutex);
         auto it = s_cmdListStates.find(commandList);
         if (it != s_cmdListStates.end())
-        {
-            lastList = commandList;
-            lastState = it->second.get();
-            return lastState;
-        }
+            return remember(it->second.get());
     }
 
     if (!create)
@@ -400,9 +428,7 @@ static CommandListState* GetCmdListState(ID3D12GraphicsCommandList* commandList,
     if (!entry)
         entry = std::make_unique<CommandListState>();
 
-    lastList = commandList;
-    lastState = entry.get();
-    return lastState;
+    return remember(entry.get());
 }
 
 // Immutable layouts only. Reusing even the same COM address invalidates
@@ -656,6 +682,15 @@ static void WriteRootConstants(RootArg& arg, RootBindings& bindings, UINT destOf
         arg.constantsSlot = bindings.constantValues.size() - 1;
     }
     auto& values = bindings.constantValues[arg.constantsSlot];
+    if (count == 1)
+    {
+        // A fixed four-byte transfer lets the compiler use a single word
+        // without requiring natural alignment of the bulk setter's void*.
+        std::copy_n(reinterpret_cast<const unsigned char*>(src), sizeof(uint32_t),
+                    reinterpret_cast<unsigned char*>(&values[destOffset]));
+        arg.constantsMask |= 1ull << destOffset;
+        return;
+    }
     std::copy(src, src + count, values.begin() + destOffset);
 
     const uint64_t bits = (count >= 64) ? ~0ull : ((1ull << count) - 1);

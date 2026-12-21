@@ -47,6 +47,14 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
                                      uint32_t renderWidth, uint32_t renderHeight,
                                      ID3D12Resource** fusedSource = nullptr);
 
+    bool EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters,
+                          RcasFrameInputs* inputs);
+    bool EvaluateWithRcas(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* parameters,
+                          RcasFrameInputs& inputs) override
+    {
+        return EvaluateInternal(list, parameters, &inputs);
+    }
+
   protected:
     bool InitFFX(const NVSDK_NGX_Parameter* InParameters);
     UINT64 BackendScratchAllocationBytes(bool memoryPressure, ULONGLONG now) override;

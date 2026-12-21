@@ -1,6 +1,7 @@
 ﻿#include "pch.h"
 #include "ll_xell.h"
 #include "../../GTXLabWaitOverlap.h"
+#include "../../GTXLabCpuTrial.h"
 
 #include <Util.h>
 #include <magic_enum.hpp>
@@ -9,6 +10,7 @@
 #include <wrl/client.h>
 #include <misc/FrameLimit.h>
 #include <chrono>
+#include <algorithm>
 #include <thread>
 
 namespace
@@ -43,6 +45,7 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
     {
         ULONGLONG reportMs = GetTickCount64();
         GTXLabWaitOverlap::Stats overlap;
+        GTXLabCpuTrial::Totals trial;
         unsigned calls = 0;
         unsigned timed = 0, invalid = 0, inferredGaps = 0;
         uint32_t previousId = 0;
@@ -99,7 +102,13 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
     const bool samePace = trackRetry && sameId && pace.owner == this && pace.ticket == invalidTicket &&
                           pace.interval == intervalUs;
     const auto age = sameId ? static_cast<uint32_t>(GetTickCount() - static_cast<uint32_t>(invalidTicket)) : 0u;
-    const unsigned backoff = !samePace || pace.strikes < 2 ? 100u : pace.strikes < 4 ? 400u : 800u;
+    // A capped loading transition can repeat one rejected inferred ID
+    // for many seconds. Only extend the final backoff after six identical
+    // failures. New simulation IDs, context resets and mode changes clear
+    // the ticket. Preserve every uncapped retry and capped pacing remainder.
+    const bool staleCapped = samePace && retryPacing && pace.strikes >= 6;
+    const unsigned backoff = !samePace || pace.strikes < 2 ? 100u : pace.strikes < 4 ? 400u :
+                             staleCapped ? 1600u : 800u;
     const bool suppressInvalidRetry = sameId && age < backoff;
 
     if (suppressInvalidRetry)
@@ -162,6 +171,26 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         GTXLabWaitOverlap::Sample overlap;
         if (eligible)
             overlap.Begin(stats.overlap);
+        // The normal launcher never starts the timer. A separate test
+        // launcher allows a bounded, sparse comparison against unchanged
+        // calls. The old overlap probe always brackets only the SDK call.
+        static thread_local GTXLabCpuTrial::Policy policy;
+        const bool experiment = GTXLabCpuTrial::Enabled() && !policy.disabled;
+        unsigned group = 0;
+        double timerMs = 0.0;
+        GtxSdkSample trialStart, trialEnd;
+        bool readTrial = false;
+        if (experiment && policy.Candidate(frame_id, eligible, GTXLabCpuTrial::Clock::now()) &&
+            overlap.fence && overlap.before < overlap.value)
+        {
+            group = policy.Choose(true, GTXLabCpuTrial::Foreground());
+            readTrial = group && trialStart.read();
+            if (group == 2)
+            {
+                timerMs = GTXLabCpuTrial::YieldCpu();
+                overlap.before = overlap.fence->GetCompletedValue();
+            }
+        }
         GtxSdkSample before, after;
         const bool measured = sample && before.read();
         const auto start = std::chrono::steady_clock::now();
@@ -182,6 +211,26 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
                 ++stats.invalid;
         }
         overlap.End(stats.overlap, result == XELL_RESULT_SUCCESS, elapsed);
+        if (experiment)
+        {
+            auto& trial = stats.trial;
+            policy.Finish(trial, group, timerMs, elapsed, result == XELL_RESULT_SUCCESS,
+                          GTXLabCpuTrial::Clock::now());
+            if (readTrial && !policy.disabled && trialEnd.read() && trialEnd.cpu >= trialStart.cpu)
+            {
+                const double cpu = (trialEnd.cpu - trialStart.cpu) / 10000.0;
+                if (group == 1)
+                {
+                    ++trial.controlReadings;
+                    trial.controlCpuMs += cpu;
+                }
+                else
+                {
+                    ++trial.testReadings;
+                    trial.testCpuMs += cpu;
+                }
+            }
+        }
         ++stats.calls;
         if (intervalUs == 0)
         {
@@ -218,7 +267,7 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
                 _invalidInferredRetry.store(ticket, std::memory_order_relaxed);
                 if (trackRetry)
                 {
-                    const unsigned strikes = samePace && pace.strikes < 4 ? pace.strikes + 1u : samePace ? 4u : 1u;
+                    const unsigned strikes = samePace ? (std::min)(pace.strikes + 1u, 6u) : 1u;
                     pace = { this, ticket, intervalUs, strikes, std::chrono::steady_clock::now() };
                 }
             }
@@ -247,6 +296,11 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         LOG_INFO("GTXLab XeLL wait attribution: thread={} zero_calls={} zero_total_ms={:.3f} nonzero_calls={} nonzero_total_ms={:.3f} window_ms={}",
                  GetCurrentThreadId(), stats.zeroIntervalCalls, stats.zeroIntervalMs,
                  stats.cappedCalls, stats.cappedMs, now - stats.reportMs);
+        const auto& trial = stats.trial;
+        if (trial.controls || trial.tests || trial.stopped)
+            LOG_INFO("GTXLab CPU trial: controls={} original_ms={:.3f} tests={} combined_ms={:.3f} timer_ms={:.3f} stopped={} original_reads={} original_cpu_ms={:.3f} test_reads={} test_cpu_ms={:.3f}",
+                     trial.controls, trial.controlMs, trial.tests, trial.testMs, trial.timerMs, trial.stopped,
+                     trial.controlReadings, trial.controlCpuMs, trial.testReadings, trial.testCpuMs);
         const auto& overlap = stats.overlap;
         if (overlap.ready || overlap.during || overlap.pending || overlap.rejected)
             LOG_INFO("GTXLab wait overlap: thread={} ready_before={} reached_during={} pending_after={} rejected={} during_ms={:.3f} pending_ms={:.3f}",
@@ -291,6 +345,9 @@ bool XeLL::init(IUnknown* pDevice)
     {
         return false;
     }
+
+    if (GTXLabCpuTrial::Enabled())
+        LOG_INFO("GTXLab CPU trial requested (experimental, recorded x4 markers only)");
 
     // Match the ReShade layer used by Streamline and the frame-generation queues.
     Microsoft::WRL::ComPtr<IUnknown> originalDevice;

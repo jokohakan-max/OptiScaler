@@ -1301,10 +1301,15 @@ void XeFG_Dx12::ObserveRecoveryWindow(double meanMs, bool valid, double maxMs, b
 
 bool XeFG_Dx12::TryPerformanceRecovery()
 {
+    if (!_recoveryRequested)
+    {
+        // Discard a canceled request, but leave an empty ticket untouched on normal presents.
+        if (_restartRequest.issued)
+            _restartRequest = {};
+        return false;
+    }
     const auto restart = _restartRequest;
     _restartRequest = {};
-    if (!_recoveryRequested)
-        return false;
     _recoveryRequested = false;
     auto& state = State::Instance();
     const auto now = GetTickCount64();
@@ -2922,11 +2927,21 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
             return false;
         }
 
+        // XeFG consumes the exact slot ID and dense bit. The legacy shared
+        // type-to-current-frame map cannot identify a late tag and has no
+        // reader on this path. Publish the ID before releasing the ready bit.
         if (type == FG_ResourceType::Depth)
+        {
             _depthTaggedFrame[fIndex].store(taggedFrame, std::memory_order_release);
+            _denseReady[fIndex].fetch_or(ReadyBit(FG_ResourceType::Depth), std::memory_order_release);
+        }
         else if (type == FG_ResourceType::Velocity)
+        {
             _velocityTaggedFrame[fIndex].store(taggedFrame, std::memory_order_release);
-        SetResourceReady(type, fIndex);
+            _denseReady[fIndex].fetch_or(ReadyBit(FG_ResourceType::Velocity), std::memory_order_release);
+        }
+        else
+            SetResourceReady(type, fIndex);
     }
 
     LOG_TRACE("_frameResources[{}][{}]: {:X}", fIndex, magic_enum::enum_name(type), (size_t) fResource->GetResource());
