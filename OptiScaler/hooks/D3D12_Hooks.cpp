@@ -259,6 +259,7 @@ struct RootBindings
     std::vector<RootArg> args;
     uint32_t generation = 0;
     size_t activeArgs = 0;
+    uint64_t layoutGeneration = 0;
     // Allocate DWORD storage only for root constants, not descriptor tables/views.
     RootConstantPool constantValues;
 
@@ -307,6 +308,7 @@ struct RootBindings
     {
         signature = nullptr;
         layout.reset();
+        layoutGeneration = 0;
         InvalidateArguments();
     }
 };
@@ -652,7 +654,19 @@ static void RecordRootSignature(ID3D12GraphicsCommandList* commandList, ID3D12Ro
     if (bindings.signature == pRootSignature)
         return;
 
+    // Repeated binds of an already-known immutable layout need no shared_ptr
+    // reference-count traffic or lookup. Still invalidate arguments exactly as
+    // before, including when rebinding the same signature. Never cache misses.
+    const auto epoch = s_layoutGeneration.load(std::memory_order_acquire);
+    if (bindings.signature == pRootSignature && bindings.layout && bindings.layoutGeneration == epoch)
+    {
+        bindings.InvalidateArguments();
+        return;
+    }
     bindings.Bind(pRootSignature, GetRootSigLayout(pRootSignature));
+    // Keep the epoch read BEFORE lookup: a concurrent publication can only cause
+    // an extra lookup next time, never mark an older layout as a newer epoch.
+    bindings.layoutGeneration = epoch;
 }
 
 template <Pipeline P> static RootArg* GetRootArgForWrite(ID3D12GraphicsCommandList* commandList, UINT index,
@@ -701,7 +715,8 @@ static void WriteRootConstants(RootArg& arg, RootBindings& bindings, UINT destOf
         arg.constantsMask |= 1ull << destOffset;
         return;
     }
-    std::copy(src, src + count, values.begin() + destOffset);
+    std::copy_n(reinterpret_cast<const unsigned char*>(src), count * sizeof(uint32_t),
+                reinterpret_cast<unsigned char*>(&values[destOffset]));
 
     const uint64_t bits = (count >= 64) ? ~0ull : ((1ull << count) - 1);
     arg.constantsMask |= bits << destOffset;
