@@ -14,10 +14,17 @@ bool XeSSFeatureDx12::InitInternal(ID3D12GraphicsCommandList* InCommandList, NVS
 
     _gtxVelocityValid = false;
     _gtxMaskValid = false;
+    _gtxInputW = _gtxInputH = _gtxSamples = _gtxChanges = 0;
     return InitXeSS(Device, InParameters);
 }
 
 bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters)
+{
+    return EvaluateXeSS(InCommandList, InParameters, nullptr);
+}
+
+bool XeSSFeatureDx12::EvaluateXeSS(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters,
+                                   RcasFrameInputs* inputs)
 {
     LOG_FUNC();
 
@@ -55,8 +62,8 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
 
     xess_d3d12_execute_params_t params {};
 
-    InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &params.jitterOffsetX);
-    InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_Y, &params.jitterOffsetY);
+    const auto jitterX = InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &params.jitterOffsetX);
+    const auto jitterY = InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_Y, &params.jitterOffsetY);
 
     if (InParameters->Get(NVSDK_NGX_Parameter_DLSS_Exposure_Scale, &params.exposureScale) != NVSDK_NGX_Result_Success ||
         params.exposureScale <= 0.0f)
@@ -69,7 +76,9 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
         _gtxMaskValid = false;
     }
 
-    GetRenderResolution(InParameters, &params.inputWidth, &params.inputHeight);
+    const std::pair<float, float> offset { params.jitterOffsetX, params.jitterOffsetY };
+    const bool haveJitter = jitterX == NVSDK_NGX_Result_Success && jitterY == NVSDK_NGX_Result_Success;
+    GetRenderResolution(InParameters, &params.inputWidth, &params.inputHeight, haveJitter ? &offset : nullptr);
 
     LOG_DEBUG("Input Resolution: {0}x{1}", params.inputWidth, params.inputHeight);
 
@@ -104,7 +113,9 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
         return false;
     }
 
-    if (InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, &params.pVelocityTexture) != NVSDK_NGX_Result_Success)
+    if (inputs && inputs->motion)
+        params.pVelocityTexture = inputs->motion;
+    else if (InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, &params.pVelocityTexture) != NVSDK_NGX_Result_Success)
         InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, (void**) &params.pVelocityTexture);
 
     std::optional<int32_t> motionBarrier;
@@ -153,7 +164,9 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
     std::optional<int32_t> depthBarrier;
     if (LowResMV())
     {
-        if (InParameters->Get(NVSDK_NGX_Parameter_Depth, &params.pDepthTexture) != NVSDK_NGX_Result_Success)
+        if (inputs && inputs->depth)
+            params.pDepthTexture = inputs->depth;
+        else if (InParameters->Get(NVSDK_NGX_Parameter_Depth, &params.pDepthTexture) != NVSDK_NGX_Result_Success)
             InParameters->Get(NVSDK_NGX_Parameter_Depth, (void**) &params.pDepthTexture);
 
         if (params.pDepthTexture)
@@ -293,6 +306,12 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
     if (InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_X, &MVScaleX) == NVSDK_NGX_Result_Success &&
         InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &MVScaleY) == NVSDK_NGX_Result_Success)
     {
+        if (inputs)
+        {
+            inputs->scaleX = MVScaleX;
+            inputs->scaleY = MVScaleY;
+            inputs->haveScale = true;
+        }
         const bool cacheable = std::isfinite(MVScaleX) && std::isfinite(MVScaleY);
         if (!fast || !_gtxVelocityValid || !cacheable ||
             std::bit_cast<uint32_t>(MVScaleX) != std::bit_cast<uint32_t>(_gtxVelocityX) ||
@@ -340,18 +359,37 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
     else
         _gtxMaskValid = false;
 
-    InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Color_Subrect_Base_X, &params.inputColorBase.x);
-    InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Color_Subrect_Base_Y, &params.inputColorBase.y);
-    InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Depth_Subrect_Base_X, &params.inputDepthBase.x);
-    InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Depth_Subrect_Base_Y, &params.inputDepthBase.y);
-    InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_MV_SubrectBase_X, &params.inputMotionVectorBase.x);
-    InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_MV_SubrectBase_Y, &params.inputMotionVectorBase.y);
+    // The direct path has already read all four input origins for this
+    // evaluation. Keep the explicit output reads even when output subrects
+    // are disabled, since that case forces the shared origin to zero.
+    if (inputs)
+    {
+        const auto origin = [this](SubrectSlot slot, auto& dst)
+        {
+            const auto& rect = GetSubrect(slot);
+            dst.x = rect.X;
+            dst.y = rect.Y;
+        };
+        origin(SubrectSlot::Color, params.inputColorBase);
+        origin(SubrectSlot::Depth, params.inputDepthBase);
+        origin(SubrectSlot::MV, params.inputMotionVectorBase);
+        origin(SubrectSlot::Mask, params.inputResponsiveMaskBase);
+    }
+    else
+    {
+        InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Color_Subrect_Base_X, &params.inputColorBase.x);
+        InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Color_Subrect_Base_Y, &params.inputColorBase.y);
+        InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Depth_Subrect_Base_X, &params.inputDepthBase.x);
+        InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Depth_Subrect_Base_Y, &params.inputDepthBase.y);
+        InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_MV_SubrectBase_X, &params.inputMotionVectorBase.x);
+        InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_MV_SubrectBase_Y, &params.inputMotionVectorBase.y);
+        InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_SubrectBase_X,
+                          &params.inputResponsiveMaskBase.x);
+        InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_SubrectBase_Y,
+                          &params.inputResponsiveMaskBase.y);
+    }
     InParameters->Get(NVSDK_NGX_Parameter_DLSS_Output_Subrect_Base_X, &params.outputColorBase.x);
     InParameters->Get(NVSDK_NGX_Parameter_DLSS_Output_Subrect_Base_Y, &params.outputColorBase.y);
-    InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_SubrectBase_X,
-                      &params.inputResponsiveMaskBase.x);
-    InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_SubrectBase_Y,
-                      &params.inputResponsiveMaskBase.y);
 
     LOG_DEBUG("Executing!!");
     xessResult = XeSSProxy::D3D12Execute()(_xessContext, InCommandList, &params);
@@ -362,6 +400,21 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
         _gtxMaskValid = false;
         LOG_ERROR("xessD3D12Execute error: {0}", ResultToString(xessResult));
         return false;
+    }
+
+    // Count completed submissions only. Emit one record on the first
+    // execute and then every 90 frames. No additional GPU query or fence.
+    const bool firstSample = _gtxInputW == 0;
+    if (!firstSample && (_gtxInputW != params.inputWidth || _gtxInputH != params.inputHeight))
+        ++_gtxChanges;
+    _gtxInputW = params.inputWidth;
+    _gtxInputH = params.inputHeight;
+    ++_gtxSamples;
+    if (firstSample || _gtxSamples >= 90)
+    {
+        LOG_INFO("GTXLab XeSS active dimensions: frames={} render={}x{} output={}x{} changes={} direct={}",
+                 _gtxSamples, _gtxInputW, _gtxInputH, TargetWidth(), TargetHeight(), _gtxChanges, inputs != nullptr);
+        _gtxSamples = _gtxChanges = 0;
     }
 
     _frameCount++;

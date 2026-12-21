@@ -12,6 +12,15 @@ class XeSSFeatureDx12 : public XeSSFeature, public IFeature_Dx12
     float _gtxVelocityX = 0.0f, _gtxVelocityY = 0.0f;
     bool _gtxMaskValid = false;
     float _gtxMaskMax = 0.0f;
+    uint32_t _gtxInputW = 0, _gtxInputH = 0, _gtxSamples = 0, _gtxChanges = 0;
+
+    bool EvaluateXeSS(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* parameters, RcasFrameInputs* inputs);
+    bool EvaluateWithRcas(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* parameters,
+                          RcasFrameInputs& inputs) override
+    {
+        return EvaluateXeSS(list, parameters, &inputs);
+    }
+
   protected:
   public:
     feature_version Version() override { return XeSSFeature::Version(); }

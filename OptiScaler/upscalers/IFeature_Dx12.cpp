@@ -705,8 +705,10 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     const bool magnify = Magnifier != nullptr && Magnifier->ShouldRun();
     const bool needsPlacement = paramOutput && PlacesOutput(outputRect, passCount != 0 || useRcas || magnify) &&
                                 CheckSubrect(SubrectSlot::Output, outputRect, paramOutput);
-    const bool directRcas = upscaler == Upscaler::FFX && useRcas && !useOutputScaling && !magnify &&
-                            !needsPlacement && !padded;
+    // XeSS + one sharpening pass can use the same split timestamp and
+    // one resolve as FFX. Leave all complex or padded XeSS pipelines intact.
+    const bool directBackend = upscaler == Upscaler::FFX || (upscaler == Upscaler::XeSS && !padding);
+    const bool directRcas = directBackend && useRcas && !useOutputScaling && !magnify && !needsPlacement && !padded;
     if (useRcas && !directRcas)
         addPass({ std::cref(setupRcas), std::cref(dispatchRcas) });
 
@@ -842,7 +844,7 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     auto evalResult = [&]()
     {
         GTXLabFsrResidency::Dispatch scope;
-        // Direct FFX sharpening changes only output and sharpness. Reuse
+        // Direct FFX/XeSS sharpening changes only output and sharpness. Reuse
         // successful reads of untouched keys, never the substituted target.
         if (directInput && !padding)
             return EvaluateWithRcas(InCommandList, InParameters, frameInputs);
