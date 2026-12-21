@@ -2272,14 +2272,24 @@ void RitCommitted(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* props, cons
         ritSmall.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    if (RitPressure() || ritRecords.load(std::memory_order_relaxed) >= RitMaxRecords)
+    const bool lowRam = RitPressure();
+    const bool skipTracking = lowRam || ritRecords.load(std::memory_order_relaxed) >= RitMaxRecords;
+    if (skipTracking)
     {
         ritObserved.fetch_add(1, std::memory_order_relaxed);
-        if (RitPressure())
+        if (lowRam)
             ritPressureSkipped.fetch_add(1, std::memory_order_relaxed);
         else
             ritCapped.fetch_add(1, std::memory_order_relaxed);
-        return;
+        // Only the existing FSR candidate may reach the priority check.
+        static const bool trial = [] {
+            wchar_t flag[2] {};
+            return GetEnvironmentVariableW(L"GTXLAB_PRIORITY_TRIAL", flag, 2) == 1 && flag[0] == L'1';
+        }();
+        if (!trial || !lowRam || props->Type != D3D12_HEAP_TYPE_DEFAULT ||
+            desc->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
+            desc->Width < 256ull * 1024 || RitSource(caller) != 1)
+            return;
     }
     const auto allocation = device->GetResourceAllocationInfo(0, 1, desc);
     size_t kind = 0;
@@ -2310,6 +2320,7 @@ void RitCommitted(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* props, cons
         LOG_INFO("GTXLab FSR buffer priority: allocation_KiB={} result={:#x}",
                  allocation.SizeInBytes / 1024, static_cast<UINT>(hr));
     }
+    if (skipTracking) return;
     RitRegister(object, allocation.SizeInBytes, kind, props->Type, caller);
 }
 
@@ -3590,3 +3601,4 @@ void D3D12Hooks::CaptureDevice(ID3D12CommandQueue* queue)
 
     device->Release();
 }
+

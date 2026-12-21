@@ -1004,6 +1004,8 @@ bool FFXFeatureDx12::InitFFX(const NVSDK_NGX_Parameter* InParameters)
             if (_autoExposure->IsInit())
             {
                 _customAutoExposure = true;
+                if (_customUpscaler && _customUpscaler->name == "cyboman")
+                    _autoExposure->EnableTuringFusedTrial();
                 _contextDesc.flags &= ~FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
                 LOG_INFO("Using OptiScaler auto exposure instead of FSR's");
             }
@@ -1033,3 +1035,4 @@ bool FFXFeatureDx12::InitFFX(const NVSDK_NGX_Parameter* InParameters)
 
     return true;
 }
+

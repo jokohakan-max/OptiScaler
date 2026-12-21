@@ -11,6 +11,7 @@
 
 #include <Config.h>
 #include <cstddef>
+#include <misc/IdentifyGpu.h>
 
 using Microsoft::WRL::ComPtr;
 
@@ -136,14 +137,19 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
         if (!viewId || viewId != _clampViews[_counter])
             CreateUnorderedAccessView(_device, FusedClampOutput, currentHeap.GetUavCPU(2), 0);
         _clampViews[_counter] = viewId;
+        _nullClampReady[_counter] = false;
     }
     else
     {
         _clampViews[_counter] = 0;
-        D3D12_UNORDERED_ACCESS_VIEW_DESC nullUav {};
-        nullUav.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        nullUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-        _device->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, currentHeap.GetUavCPU(2));
+        if (!_nullClampReady[_counter])
+        {
+            D3D12_UNORDERED_ACCESS_VIEW_DESC nullUav {};
+            nullUav.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            nullUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+            _device->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, currentHeap.GetUavCPU(2));
+            _nullClampReady[_counter] = true;
+        }
     }
 
     // Both private destinations are first written by the same dispatch.
@@ -186,6 +192,15 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
     {
         const auto format = FusedOwner ? FusedOwner->_viewFormat : FusedClampOutput->GetDesc().Format;
         constants.PassIndex = format == DXGI_FORMAT_R11G11B10_FLOAT ? 3 : 2;
+        if (_turingFusedTrial && _wavePipeline)
+        {
+            constants.PassIndex += 2;
+            if (!_turingFusedLogged)
+            {
+                LOG_INFO("GTXLab Cyboman FSR4 fused exposure 32-wide tile trial active");
+                _turingFusedLogged = true;
+            }
+        }
     }
     InCmdList->SetComputeRoot32BitConstants(0, sizeof(constants) / sizeof(uint32_t), &constants, 0);
     InCmdList->Dispatch(groupCountX, groupCountY, 1);
@@ -215,6 +230,17 @@ bool AE_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InC
     _historyValid = true;
 
     return true;
+}
+
+void AE_Dx12::EnableTuringFusedTrial()
+{
+    wchar_t flag[2] {};
+    if (!_wavePipeline || !_device || State::Instance().gameName != "Starfield" ||
+        GetEnvironmentVariableW(L"GTXLAB_CYBOMAN_TURING", flag, 2) != 1 || flag[0] != L'1')
+        return;
+    const auto gpu = IdentifyGpu::getPrimaryGpu();
+    _turingFusedTrial = !gpu.softwareAdapter && IsEqualLUID(gpu.luid, _device->GetAdapterLuid()) &&
+                        gpu.name.find("GTX 1650") != std::string::npos;
 }
 
 AE_Dx12::AE_Dx12(std::string InName, ID3D12Device* InDevice) : Shader_Dx12(InName, InDevice, false)
@@ -301,3 +327,4 @@ AE_Dx12::~AE_Dx12()
     DeferredRelease::Release(_data);
     DeferredRelease::Release(_exposure);
 }
+

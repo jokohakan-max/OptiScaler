@@ -38,6 +38,9 @@ class AE_Dx12 : public Shader_Dx12
 
     bool _historyValid = false;
     bool _wavePipeline = false;
+    bool _turingFusedTrial = false;
+    bool _turingFusedLogged = false;
+    std::array<bool, AE_NUM_OF_HEAPS> _nullClampReady {};
 
     bool CreateRootSignature(ID3D12Device* InDevice);
     bool EnsureDataBuffer(uint32_t InElements);
@@ -49,6 +52,7 @@ class AE_Dx12 : public Shader_Dx12
                   bool MeasureGpuTime = true, ID3D12Resource* FusedClampOutput = nullptr,
                   ColorClamp_Dx12* FusedOwner = nullptr);
 
+    void EnableTuringFusedTrial();
     bool CanFuseClamp() const { return _init && _wavePipeline; }
 
     ID3D12Resource* Exposure() { return _exposure; }
@@ -58,3 +62,4 @@ class AE_Dx12 : public Shader_Dx12
 
     ~AE_Dx12();
 };
+

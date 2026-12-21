@@ -70,7 +70,7 @@ float BoundedLuma(uint2 pos, float4 color)
 
             // Preserve the FP16-clamped value for exposure even in packed mode.
             const float3 rgbMax = float3(65024.0f, 65024.0f, 64512.0f);
-            stored = PassIndex == 3 ? min(color.rgb, rgbMax) : color.rgb;
+            stored = (PassIndex == 3 || PassIndex == 5) ? min(color.rgb, rgbMax) : color.rgb;
         }
         ClampedColor[pos] = float4(stored, 1.0f);
     }
@@ -78,20 +78,20 @@ float BoundedLuma(uint2 pos, float4 color)
     return NonnegativeExposureLuma(max(0.0f, color.rgb));
 }
 
-float TileLogSum(uint2 pos)
+float TileLogSum(uint2 pos, bool wide)
 {
     // The fused R11G11B10 path already replaces NaN and clamps infinity.
     // For four bounded samples the product is in [1.38e-17, 1.85e19],
     // safely in the normal FP32 range. Keep all four colour writes and
     // use log(a*b*c*d) to compute the log sum with one transcendental.
     [branch]
-    if (PassIndex >= 2 && all(pos + uint2(16, 16) < RenderSize))
+    if (PassIndex >= 2 && (wide || all(pos + uint2(16, 16) < RenderSize)))
     {
         // Queue the independent texture reads together, before the first
         // conditional sanitization or UAV write. Input and output are distinct.
-        const uint2 pb = pos + uint2(16, 0);
+        const uint2 pb = pos + (wide ? uint2(0, 8) : uint2(16, 0));
         const uint2 pc = pos + uint2(0, 16);
-        const uint2 pd = pos + uint2(16, 16);
+        const uint2 pd = pos + (wide ? uint2(0, 24) : uint2(16, 16));
         const float4 ca = Color.Load(int3(pos, 0));
         const float4 cb = Color.Load(int3(pb, 0));
         const float4 cc = Color.Load(int3(pc, 0));
@@ -200,7 +200,11 @@ void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint tid : SV
 {
     if (PassIndex == 0 || PassIndex >= 2)
     {
-        const float sum = TileLogSum(gid.xy * TILE + gtid.xy);
+        // Only complete 32x32 tiles use contiguous 32-pixel rows.
+        // Partial tiles retain the original mapping and bounds checks.
+        const bool wide = PassIndex >= 4 && all(gid.xy * TILE + uint2(31, 31) < RenderSize);
+        const uint2 local = wide ? uint2(tid % 32, tid / 32) : gtid.xy;
+        const float sum = TileLogSum(gid.xy * TILE + local, wide);
         const float total = GroupSum(sum, tid);
 
         if (tid == 0)
@@ -230,3 +234,4 @@ void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint tid : SV
         }
     }
 }
+

@@ -29,6 +29,7 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
     // BaBa Neural and OptiSharpen are created when they are first used, OptiSharpen one per variant
     ID3D12PipelineState* _pipelineStateBaba = nullptr;
     bool _babaPipelineFailed = false;
+    bool _turingNeural128 = false;
     ID3D12PipelineState* _pipelineStateOpti[(size_t) OptiVariant::Count] {};
     bool _optiPipelineFailed[(size_t) OptiVariant::Count] {};
 
@@ -65,3 +66,4 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
 
     ~RCAS_Dx12();
 };
+
