@@ -21,17 +21,18 @@ struct Marker
     ID3D12Fence* fence = nullptr; // borrowed under gate until presenter calls Forget
     UINT64 value = 0;
     Clock::time_point issued {};
+    unsigned interpolations = 0;
 };
 inline std::mutex gate;
 inline std::atomic<bool> available { false };
 inline Marker latest;
 
-inline void Publish(ID3D12Fence* fence, UINT64 value)
+inline void Publish(ID3D12Fence* fence, UINT64 value, unsigned interpolations)
 {
     std::unique_lock<std::mutex> lock(gate, std::try_to_lock);
     if (!lock)
         return;
-    latest = { fence, value, Clock::now() };
+    latest = { fence, value, Clock::now(), interpolations };
     available.store(true, std::memory_order_release);
 }
 
@@ -51,6 +52,7 @@ struct Sample
 {
     Microsoft::WRL::ComPtr<ID3D12Fence> fence;
     UINT64 value = 0, before = 0;
+    unsigned interpolations = 0;
 
     void Begin(Stats& stats)
     {
@@ -70,6 +72,7 @@ struct Sample
             }
             fence = marker.fence; // takes a strong reference before unlocking
             value = marker.value;
+            interpolations = marker.interpolations;
         }
         before = fence->GetCompletedValue();
     }

@@ -1455,7 +1455,7 @@ void XeFG_Dx12::SampleDirect(bool eligible, UINT64 frame)
         probe.disabled = true;
     }
     else
-        GTXLabWaitOverlap::Publish(probe.fence, probe.value);
+        GTXLabWaitOverlap::Publish(probe.fence, probe.value, _gtxStageCount);
 }
 
 void XeFG_Dx12::ReportFrameTiming(double gameMs, double optiMs, float selectedMs, int source, bool fallback)
@@ -2161,7 +2161,14 @@ bool XeFG_Dx12::Dispatch()
                           !cfg.FGXeFGDynamicMFG.value_or_default() && !state.GtxUpscalerTransitionPending() &&
                           !_recoveryRequested && !_restartRequest.issued && !state.scChanged && !state.fgChanged &&
                           _recoveryOverBytes == 0 && willDispatchFrame == _frameCount;
-        SampleDirect(_stageCandidate && _gtxStageCount == 3, willDispatchFrame);
+        // Preserve recording behavior for 4X. Higher fixed modes use sparse
+        // progress markers only when the process-local latency trial is requested.
+        static const bool highTrial = [] {
+            wchar_t option[2] {};
+            return GetEnvironmentVariableW(L"GTXLAB_XELL_HIGH_MFG_TEST", option, 2) == 1 && option[0] == L'1';
+        }();
+        SampleDirect(_stageCandidate && (_gtxStageCount == 3 ||
+                     (highTrial && _gtxStageCount >= 4 && _gtxStageCount <= 5)), willDispatchFrame);
         _lastSubmittedInput = willDispatchFrame;
     }
 

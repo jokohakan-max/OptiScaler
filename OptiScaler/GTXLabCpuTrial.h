@@ -28,6 +28,24 @@ struct Policy
     double pairWall = 0, pairCycles = 0;
     unsigned delayUs = 1000;
     unsigned safetyStop = 0;
+    unsigned mode = 0;
+    bool highMode = false;
+
+    // A change of multiplier/context must discard the open pair and learning.
+    void SelectMode(unsigned interpolations)
+    {
+        if (mode == interpolations) return;
+        mode = interpolations;
+        highMode = mode == 4 || mode == 5;
+        previous = 0;
+        finished = {};
+        ResetSeries();
+        pairs = 0;
+        controlWall = testWall = controlCycles = testCycles = 0;
+        delayUs = 1000;
+    }
+
+    double MinimumSdkMs() const { return highMode ? 8.0 : 20.0; }
 
     void ResetSeries()
     {
@@ -45,7 +63,7 @@ struct Policy
             safetyStop = 1;
         else if (group == 1)
         {
-            if (wall < 20.0)
+            if (wall < MinimumSdkMs())
             {
                 ResetSeries();
                 return;
@@ -58,16 +76,25 @@ struct Policy
         else if (group == 2)
         {
             haveControl = false;
+            // High-MFG tests must stop early if a single trial adds a large
+            // delay. This cannot prove user-facing latency, but bounds the risk.
+            if (highMode && wall > pairWall + 6.0)
+            {
+                safetyStop = 3;
+                disabled = true;
+                ++stats.stopped;
+                return;
+            }
             controlWall += pairWall;
             controlCycles += pairCycles;
             testWall += wall;
             testCycles += cycles;
-            if (++pairs < 32)
+            if (++pairs < (highMode ? 16u : 32u))
                 return;
 
-            if (testWall > controlWall + 8.0 || testCycles >= controlCycles)
+            if (testWall > controlWall + (highMode ? 2.0 : 8.0) || testCycles >= controlCycles)
                 safetyStop = 2;
-            else
+            else if (!highMode)
                 delayUs = 2000;
             pairs = 0;
             controlWall = testWall = controlCycles = testCycles = 0.0;
@@ -84,7 +111,7 @@ struct Policy
         if (disabled)
             return false;
         if (!eligible || !id || !previous || id != previous + 1u || now < finished ||
-            now - finished > std::chrono::milliseconds(65))
+            now - finished > std::chrono::milliseconds(highMode ? 125 : 65))
             ResetSeries();
         previous = eligible ? id : 0;
         return stable >= 8;
@@ -104,14 +131,14 @@ struct Policy
     void Finish(Totals& stats, unsigned group, double timer, double sdk, bool success, Clock::time_point now)
     {
         finished = now;
-        if (!previous || !success || !(sdk >= 20.0 && sdk < 80.0))
+        if (!previous || !success || !(sdk >= MinimumSdkMs() && sdk < 80.0))
             ResetSeries();
         else if (stable < 8)
             ++stable;
         if (!group)
             return;
         if (!success || !(sdk >= 0.0 && sdk < 150.0) ||
-            (group == 2 && (!(timer > 0.0 && timer < delayUs / 1000.0 + 1.5) || sdk < 8.0)))
+            (group == 2 && (!(timer > 0.0 && timer < delayUs / 1000.0 + 1.5) || sdk < (highMode ? 4.0 : 8.0))))
         {
             ++stats.stopped;
             disabled = true;
@@ -136,6 +163,15 @@ inline bool Enabled()
     static const bool enabled = [] {
         wchar_t option[2] {};
         return GetEnvironmentVariableW(L"GTXLAB_XELL_CPU_TEST", option, 2) == 1 && option[0] == L'1';
+    }();
+    return enabled;
+}
+
+inline bool HighEnabled()
+{
+    static const bool enabled = [] {
+        wchar_t option[2] {};
+        return GetEnvironmentVariableW(L"GTXLAB_XELL_HIGH_MFG_TEST", option, 2) == 1 && option[0] == L'1';
     }();
     return enabled;
 }

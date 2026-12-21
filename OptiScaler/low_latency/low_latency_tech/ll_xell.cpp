@@ -175,13 +175,26 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         // launcher allows a bounded, sparse comparison against unchanged
         // calls. The old overlap probe always brackets only the SDK call.
         static thread_local GTXLabCpuTrial::Policy policy;
-        const bool experiment = GTXLabCpuTrial::Enabled() && !policy.disabled;
+        // No extra timer is used by normal SFSE launches. A fresh marker
+        // labels the fixed-MFG mode for high-mode trials. Reset at mode changes.
+        const bool highEnabled = GTXLabCpuTrial::HighEnabled();
+        if ((GTXLabCpuTrial::Enabled() || highEnabled) && overlap.interpolations)
+        {
+            if (policy.mode != overlap.interpolations)
+                LOG_INFO("GTXLab high-MFG latency trial mode: multiplier={}", overlap.interpolations + 1);
+            policy.SelectMode(overlap.interpolations);
+        }
+        const bool experiment = !policy.disabled &&
+            ((GTXLabCpuTrial::Enabled() && policy.mode == 3) ||
+             (highEnabled && policy.highMode));
         unsigned group = 0;
         double timerMs = 0.0;
         GtxSdkSample trialStart, trialEnd;
         bool readTrial = false;
-        if (experiment && policy.Candidate(frame_id, eligible, GTXLabCpuTrial::Clock::now()) &&
-            overlap.fence && overlap.before < overlap.value)
+        const bool trialReady = experiment && policy.Candidate(frame_id, eligible, GTXLabCpuTrial::Clock::now());
+        if (trialReady &&
+            overlap.fence && overlap.interpolations == policy.mode &&
+            overlap.before != UINT64_MAX && overlap.before < overlap.value)
         {
             group = policy.Choose(true, GTXLabCpuTrial::Foreground());
             readTrial = group && trialStart.read();
@@ -197,6 +210,8 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
                 overlap.before = overlap.fence->GetCompletedValue();
             }
         }
+        else if (trialReady && overlap.fence && policy.highMode)
+            policy.ResetSeries();
         GtxSdkSample before, after;
         const bool shareControl = sample && group == 1 && readTrial;
         if (shareControl)
@@ -362,8 +377,9 @@ bool XeLL::init(IUnknown* pDevice)
         return false;
     }
 
-    if (GTXLabCpuTrial::Enabled())
-        LOG_INFO("GTXLab CPU trial requested (experimental, recorded x4 markers only)");
+    if (GTXLabCpuTrial::Enabled() || GTXLabCpuTrial::HighEnabled())
+        LOG_INFO("GTXLab CPU trial requested (experimental, fixed MFG progress markers; high={})",
+                 GTXLabCpuTrial::HighEnabled());
 
     // Match the ReShade layer used by Streamline and the frame-generation queues.
     Microsoft::WRL::ComPtr<IUnknown> originalDevice;
