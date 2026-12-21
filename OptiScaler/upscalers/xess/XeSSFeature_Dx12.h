@@ -6,6 +6,12 @@
 class XeSSFeatureDx12 : public XeSSFeature, public IFeature_Dx12
 {
   private:
+    // Per-feature, never shared between XeSS contexts or APIs.
+    // Cache only settings successfully accepted by the SDK.
+    bool _gtxVelocityValid = false;
+    float _gtxVelocityX = 0.0f, _gtxVelocityY = 0.0f;
+    bool _gtxMaskValid = false;
+    float _gtxMaskMax = 0.0f;
   protected:
   public:
     feature_version Version() override { return XeSSFeature::Version(); }
@@ -38,3 +44,4 @@ class XeSSFeatureDx12 : public XeSSFeature, public IFeature_Dx12
 
     ~XeSSFeatureDx12();
 };
+

@@ -1,5 +1,7 @@
 #include <pch.h>
 #include <Config.h>
+#include <cmath>
+#include <bit>
 
 #include "XeSSFeature_Dx12.h"
 
@@ -10,6 +12,8 @@ bool XeSSFeatureDx12::InitInternal(ID3D12GraphicsCommandList* InCommandList, NVS
     if (IsInited())
         return true;
 
+    _gtxVelocityValid = false;
+    _gtxMaskValid = false;
     return InitXeSS(Device, InParameters);
 }
 
@@ -25,6 +29,9 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
 
     xess_result_t xessResult;
 
+    const bool fast = Version() >= feature_version { 2, 0, 2 };
+    const bool debugNames = !fast || State::Instance().xessDebug ||
+                            spdlog::default_logger()->should_log(spdlog::level::debug);
     if (State::Instance().xessDebug)
     {
         LOG_ERROR("xessDebug");
@@ -56,6 +63,11 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
         params.exposureScale = 1.0f;
 
     InParameters->Get(NVSDK_NGX_Parameter_Reset, &params.resetHistory);
+    if (params.resetHistory)
+    {
+        _gtxVelocityValid = false;
+        _gtxMaskValid = false;
+    }
 
     GetRenderResolution(InParameters, &params.inputWidth, &params.inputHeight);
 
@@ -68,7 +80,8 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
     if (paramColor)
     {
         LOG_DEBUG("Color exist..");
-        paramColor->SetName(L"paramColor");
+        if (debugNames)
+            paramColor->SetName(L"paramColor");
 
         if (std::optional<int32_t> barrier = Config::Instance()->ColorResourceBarrier; barrier.has_value())
         {
@@ -94,22 +107,22 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
     if (InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, &params.pVelocityTexture) != NVSDK_NGX_Result_Success)
         InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, (void**) &params.pVelocityTexture);
 
+    std::optional<int32_t> motionBarrier;
     if (params.pVelocityTexture)
     {
         LOG_DEBUG("MotionVectors exist..");
-        params.pVelocityTexture->SetName(L"pVelocityTexture");
+        if (debugNames)
+            params.pVelocityTexture->SetName(L"pVelocityTexture");
 
         if (std::optional<int32_t> barrier = Config::Instance()->MVResourceBarrier; barrier.has_value())
         {
-            ForwardBarrier(InCommandList, params.pVelocityTexture, (D3D12_RESOURCE_STATES) barrier.value(),
-                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            motionBarrier = barrier;
         }
         else if (State::Instance().NVNGX_Engine == NVSDK_NGX_ENGINE_TYPE_UNREAL ||
                  State::Instance().gameQuirks & GameQuirk::ForceUnrealEngine)
         {
             Config::Instance()->MVResourceBarrier.set_volatile_value(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            ForwardBarrier(InCommandList, params.pVelocityTexture, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            motionBarrier = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         }
     }
     else
@@ -126,7 +139,8 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
     if (paramOutput)
     {
         LOG_DEBUG("Output exist..");
-        paramOutput->SetName(L"paramOutput");
+        if (debugNames)
+            paramOutput->SetName(L"paramOutput");
 
         params.pOutputTexture = paramOutput;
     }
@@ -136,6 +150,7 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
         return false;
     }
 
+    std::optional<int32_t> depthBarrier;
     if (LowResMV())
     {
         if (InParameters->Get(NVSDK_NGX_Parameter_Depth, &params.pDepthTexture) != NVSDK_NGX_Result_Success)
@@ -144,11 +159,11 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
         if (params.pDepthTexture)
         {
             LOG_DEBUG("Depth exist..");
-            params.pDepthTexture->SetName(L"params.pDepthTexture");
+            if (debugNames)
+                params.pDepthTexture->SetName(L"params.pDepthTexture");
 
             if (std::optional<int32_t> barrier = Config::Instance()->DepthResourceBarrier; barrier.has_value())
-                ForwardBarrier(InCommandList, params.pDepthTexture, (D3D12_RESOURCE_STATES) barrier.value(),
-                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                depthBarrier = barrier;
         }
         else
         {
@@ -156,6 +171,19 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
             return false;
         }
     }
+
+    // The V0.12 helper preserves order and falls back for aliases, pads,
+    // combined states and identity transitions. No intervening GPU work.
+    if (motionBarrier && depthBarrier)
+        ForwardMotionDepth(InCommandList, params.pVelocityTexture,
+                           (D3D12_RESOURCE_STATES) *motionBarrier, params.pDepthTexture,
+                           (D3D12_RESOURCE_STATES) *depthBarrier);
+    else if (motionBarrier)
+        ForwardBarrier(InCommandList, params.pVelocityTexture, (D3D12_RESOURCE_STATES) *motionBarrier,
+                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    else if (depthBarrier)
+        ForwardBarrier(InCommandList, params.pDepthTexture, (D3D12_RESOURCE_STATES) *depthBarrier,
+                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
     if (!AutoExposure())
     {
@@ -265,27 +293,52 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
     if (InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_X, &MVScaleX) == NVSDK_NGX_Result_Success &&
         InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &MVScaleY) == NVSDK_NGX_Result_Success)
     {
-        xessResult = XeSSProxy::SetVelocityScale()(_xessContext, MVScaleX, MVScaleY);
-
-        if (xessResult != XESS_RESULT_SUCCESS)
+        const bool cacheable = std::isfinite(MVScaleX) && std::isfinite(MVScaleY);
+        if (!fast || !_gtxVelocityValid || !cacheable ||
+            std::bit_cast<uint32_t>(MVScaleX) != std::bit_cast<uint32_t>(_gtxVelocityX) ||
+            std::bit_cast<uint32_t>(MVScaleY) != std::bit_cast<uint32_t>(_gtxVelocityY))
         {
-            LOG_ERROR("xessSetVelocityScale: {0}", ResultToString(xessResult));
-            return false;
+            _gtxVelocityValid = false;
+            xessResult = XeSSProxy::SetVelocityScale()(_xessContext, MVScaleX, MVScaleY);
+            if (xessResult != XESS_RESULT_SUCCESS)
+            {
+                LOG_ERROR("xessSetVelocityScale: {0}", ResultToString(xessResult));
+                return false;
+            }
+            _gtxVelocityX = MVScaleX;
+            _gtxVelocityY = MVScaleY;
+            _gtxVelocityValid = cacheable;
         }
     }
     else
+    {
+        _gtxVelocityValid = false;
         LOG_WARN("Can't get motion vector scales!");
+    }
 
     float maxResponsiveMaskValue = 1.0f;
 
     if (InParameters->Get("XeSS.MaxResponsiveMaskValue", &maxResponsiveMaskValue) == NVSDK_NGX_Result_Success &&
         XeSSProxy::SetMaxResponsiveMaskValue() != nullptr)
     {
-        xessResult = XeSSProxy::SetMaxResponsiveMaskValue()(_xessContext, maxResponsiveMaskValue);
-
-        if (xessResult != XESS_RESULT_SUCCESS)
-            LOG_ERROR("xessSetMaxResponsiveMaskValue: {0}", ResultToString(xessResult));
+        const bool cacheable = std::isfinite(maxResponsiveMaskValue) &&
+                               maxResponsiveMaskValue >= 0.0f && maxResponsiveMaskValue <= 1.0f;
+        if (!fast || !_gtxMaskValid || !cacheable ||
+            std::bit_cast<uint32_t>(maxResponsiveMaskValue) != std::bit_cast<uint32_t>(_gtxMaskMax))
+        {
+            _gtxMaskValid = false;
+            xessResult = XeSSProxy::SetMaxResponsiveMaskValue()(_xessContext, maxResponsiveMaskValue);
+            if (xessResult != XESS_RESULT_SUCCESS)
+                LOG_ERROR("xessSetMaxResponsiveMaskValue: {0}", ResultToString(xessResult));
+            else
+            {
+                _gtxMaskMax = maxResponsiveMaskValue;
+                _gtxMaskValid = cacheable;
+            }
+        }
     }
+    else
+        _gtxMaskValid = false;
 
     InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Color_Subrect_Base_X, &params.inputColorBase.x);
     InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Color_Subrect_Base_Y, &params.inputColorBase.y);
@@ -305,6 +358,8 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
 
     if (xessResult != XESS_RESULT_SUCCESS)
     {
+        _gtxVelocityValid = false;
+        _gtxMaskValid = false;
         LOG_ERROR("xessD3D12Execute error: {0}", ResultToString(xessResult));
         return false;
     }
@@ -315,3 +370,4 @@ bool XeSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
 }
 
 XeSSFeatureDx12::~XeSSFeatureDx12() {}
+
