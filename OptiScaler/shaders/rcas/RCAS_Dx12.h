@@ -32,6 +32,8 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
     ID3D12PipelineState* _pipelineStateOpti[(size_t) OptiVariant::Count] {};
     bool _optiPipelineFailed[(size_t) OptiVariant::Count] {};
 
+    ID3D12PipelineState* _turingPipeline = nullptr;
+    UINT _turingX = 16, _turingY = 8;
     uint32_t InNumThreadsX = 16;
     uint32_t InNumThreadsY = 16;
 

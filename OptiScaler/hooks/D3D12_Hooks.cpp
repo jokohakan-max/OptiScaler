@@ -42,6 +42,7 @@
 #include <type_traits>
 #include <new>
 #include <cwchar>
+#include <chrono>
 #include <unordered_map>
 #include <vector>
 #include <psapi.h>
@@ -2884,7 +2885,28 @@ VALIDATE_HOOK(hkCreateComputePipelineState, PFN_CreateComputePipelineState)
 static HRESULT hkCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* pDesc,
                                             REFIID riid, void** ppPipelineState)
 {
+    static const bool trace = [] {
+        wchar_t value[2] {};
+        return GetEnvironmentVariableW(L"GTXLAB_SHADER_TRACE", value, 2) == 1 && value[0] == L'1';
+    }();
+    static std::atomic<unsigned> count {0};
+    const bool sample = trace && pDesc && pDesc->CS.pShaderBytecode &&
+        pDesc->CS.BytecodeLength && pDesc->CS.BytecodeLength <= 4u * 1024u * 1024u &&
+        count.load(std::memory_order_relaxed) < 512 &&
+        count.fetch_add(1, std::memory_order_relaxed) < 512;
+    const auto start = sample ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
     auto result = o_CreateComputePipelineState(device, pDesc, riid, ppPipelineState);
+    if (sample)
+    {
+        const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - start).count();
+        uint64_t hash = 14695981039346656037ull;
+        const auto* bytes = static_cast<const uint8_t*>(pDesc->CS.pShaderBytecode);
+        for (size_t i = 0; i < pDesc->CS.BytecodeLength; ++i)
+            hash = (hash ^ bytes[i]) * 1099511628211ull;
+        LOG_INFO("GTXLab shader PSO: hash={:016x} bytes={} cpu_us={} hr={:08x}", hash,
+            pDesc->CS.BytecodeLength, micros, static_cast<unsigned>(result));
+    }
 
     if (SUCCEEDED(result) || pDesc == nullptr || pDesc->CS.pShaderBytecode == nullptr)
         return result;

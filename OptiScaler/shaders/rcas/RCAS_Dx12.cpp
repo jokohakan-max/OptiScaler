@@ -1,6 +1,7 @@
 #include "pch.h"
 
 #include "RCAS_Dx12.h"
+#include "GTXLabRcasVariant.h"
 
 #include "precompile/RCAS_Shader.h"
 #include "precompile/da_das_sharpen_Shader.h"
@@ -20,6 +21,7 @@
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <misc/IdentifyGpu.h>
 
 namespace
 {
@@ -71,13 +73,18 @@ bool RCAS_Dx12::DispatchRCAS(ID3D12GraphicsCommandList* InCmdList, ID3D12Resourc
     ID3D12DescriptorHeap* heaps[] = { currentHeap.GetHeapCSU() };
     InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
     InCmdList->SetComputeRootSignature(_rootSignature);
-    InCmdList->SetPipelineState(_pipelineState);
+    const auto inDesc = InResource->GetDesc();
+    const bool useTuring = _turingPipeline && InResource != OutResource &&
+        inDesc.Width == outDesc.Width && inDesc.Height == outDesc.Height &&
+        inDesc.Width > 0 && inDesc.Height > 0 && inDesc.Width <= 16384 && inDesc.Height <= 16384;
+    InCmdList->SetPipelineState(useTuring ? _turingPipeline : _pipelineState);
     InCmdList->SetComputeRootDescriptorTable(0, currentHeap.GetTableGPUStart());
     BindSharpenConstants<14>(InCmdList, constants);
 
-    auto inDesc = InResource->GetDesc();
-    UINT dispatchWidth = static_cast<UINT>((inDesc.Width + InNumThreadsX - 1) / InNumThreadsX);
-    UINT dispatchHeight = (inDesc.Height + InNumThreadsY - 1) / InNumThreadsY;
+    const UINT tx = useTuring ? _turingX : InNumThreadsX;
+    const UINT ty = useTuring ? _turingY : InNumThreadsY;
+    UINT dispatchWidth = static_cast<UINT>((inDesc.Width + tx - 1) / tx);
+    UINT dispatchHeight = (inDesc.Height + ty - 1) / ty;
     InCmdList->Dispatch(dispatchWidth, dispatchHeight, 1);
 
     return true;
@@ -391,6 +398,31 @@ RCAS_Dx12::RCAS_Dx12(std::string InName, ID3D12Device* InDevice) : Shader_Dx12(I
 
     // GTXLab: do not recreate the two unused depth PSOs for every OptiSharpen context.
     // Keep the plain RCAS pipeline for fallback; create depth pipelines only on demand.
+    // Process-local, opt-in: no settings edits, no per-frame compilation.
+    // Check adapter identity and Starfield; no SDK dependency.
+    wchar_t mode[2] {};
+    if (State::Instance().gameName == "Starfield" &&
+        GetEnvironmentVariableW(L"GTXLAB_TURING_RCAS", mode, 2) == 1 &&
+        mode[0] >= L'1' && mode[0] <= L'5')
+    {
+        const auto gpu = IdentifyGpu::getPrimaryGpu();
+        if (IsEqualLUID(gpu.luid, InDevice->GetAdapterLuid()) && !gpu.softwareAdapter &&
+            gpu.name.find("GTX 1650") != std::string::npos &&
+            Config::Instance()->UsePrecompiledShaders.value_or_default())
+        {
+            _turingX = mode[0] == L'1' ? 8u : mode[0] == L'3' ? 32u : 16u;
+            _turingY = mode[0] == L'3' ? 4u : 8u;
+            const std::string source = "#define GTX_GROUP_X " + std::to_string(_turingX) +
+                "\n#define GTX_GROUP_Y " + std::to_string(_turingY) +
+                "\n#define GTX_SWIZZLE " + std::string(mode[0] >= L'4' ? "1" : "0") +
+                "\n#define GTX_SHARED " + std::string(mode[0] == L'5' ? "1" : "0") +
+                "\n" + GTXLabRcasSource;
+            if (!CreateComputePipeline(InDevice, &_turingPipeline, nullptr, 0, source.c_str()))
+                LOG_WARN("GTXLab Turing RCAS: compilation failed, using original");
+            else
+                LOG_INFO("GTXLab Turing RCAS: variant={} group={}x{} (experimental)", unsigned(mode[0]-L'0'), _turingX, _turingY);
+        }
+    }
     _init = InitHeaps(InDevice, _frameHeaps, RCAS_NUM_OF_HEAPS);
 }
 
@@ -399,6 +431,7 @@ RCAS_Dx12::~RCAS_Dx12()
     if (State::Instance().isShuttingDown)
         return;
 
+    DeferredRelease::Release(_turingPipeline);
     DeferredRelease::Release(_pipelineStateDA);
     DeferredRelease::Release(_pipelineStateDASDA);
     DeferredRelease::Release(_pipelineStateBaba);
