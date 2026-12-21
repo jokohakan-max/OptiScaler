@@ -211,6 +211,30 @@ bool RCAS_Dx12::EnsureNeuralPipeline(SharpenShader InShader, OptiVariant InVaria
                  (IsFp16Packed(InVariant) ? optiSharpenFp16PackedCode : optiSharpenFp32Code);
     }
 
+    // Separate opt-in trial; only the selected packed Natural model on GTX 1650.
+    // Default and all other models retain the original precompiled pipeline.
+    wchar_t neuralFlag[2] {};
+    if (isOpti && InVariant == OptiVariant::Fp16PackedNatural &&
+        State::Instance().gameName == "Starfield" &&
+        GetEnvironmentVariableW(L"GTXLAB_TURING_NEURAL", neuralFlag, 2) == 1 && neuralFlag[0] == L'1' &&
+        Config::Instance()->UsePrecompiledShaders.value_or_default())
+    {
+        const auto gpu = IdentifyGpu::getPrimaryGpu();
+        if (IsEqualLUID(gpu.luid, _device->GetAdapterLuid()) && !gpu.softwareAdapter &&
+            gpu.name.find("GTX 1650") != std::string::npos)
+        {
+            const auto candidate = std::string("#define GTXLAB_NEURAL_Y 8\n") + source;
+            if (CreateComputePipeline(_device, &pipelineState, nullptr, 0, candidate.c_str()))
+            {
+                _turingNeural128 = true;
+                LOG_INFO("GTXLab Natural FP16 packed 16x8 trial active");
+                return true;
+            }
+            DeferredRelease::Release(pipelineState);
+            LOG_WARN("GTXLab Natural FP16 packed trial unavailable, original pipeline retained");
+        }
+    }
+
     LOG_INFO("[{0}] Creating {1} sharpening shader", _name, shaderName);
 
     if (!CreateComputePipeline(_device, &pipelineState, bytecode, bytecodeSize, source.c_str()))
@@ -254,7 +278,9 @@ bool RCAS_Dx12::DispatchNeural(SharpenShader InShader, OptiVariant InVariant, ID
     BindSharpenConstants<18>(InCmdList, constants);
 
     UINT dispatchWidth = static_cast<UINT>((constants.OutputWidth + InNumThreadsX - 1) / InNumThreadsX);
-    UINT dispatchHeight = (constants.OutputHeight + InNumThreadsY - 1) / InNumThreadsY;
+    const UINT neuralY = _turingNeural128 && InShader == SharpenShader::OptiSharpen &&
+                         InVariant == OptiVariant::Fp16PackedNatural ? 8u : InNumThreadsY;
+    UINT dispatchHeight = (constants.OutputHeight + neuralY - 1) / neuralY;
     InCmdList->Dispatch(dispatchWidth, dispatchHeight, 1);
 
     return true;
@@ -445,3 +471,4 @@ RCAS_Dx12::~RCAS_Dx12()
 
     DeferredRelease::Release(_buffer);
 }
+

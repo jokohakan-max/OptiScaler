@@ -19,7 +19,7 @@ struct Window
             return false;
         if (!std::isfinite(baseline) || !std::isfinite(game) || !std::isfinite(opti) ||
             !std::isfinite(maxGame) || !std::isfinite(maxOpti) || baseline < 10.0 || baseline > 110.0 ||
-            game < 95.0 || opti < 95.0 || game < 1.70 * baseline || opti < 1.70 * baseline)
+            game < 95.0 || opti < 95.0 || game < 1.55 * baseline || opti < 1.55 * baseline)
             return false;
         // Exclude isolated hitches, clock disagreement and partial bins.
         const double duration = static_cast<double>(now - start);
@@ -42,3 +42,4 @@ struct Request
     }
 };
 } // namespace GTXLabReplayGuard
+

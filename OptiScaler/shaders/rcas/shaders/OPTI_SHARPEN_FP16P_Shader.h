@@ -675,13 +675,17 @@ float RunNet(float4 d0, float4 d1, float4 d2, float4 d3, float4 d4, float4 d5)
 #define TILE 18
 #endif
 #define BORDER ((TILE - 16) / 2)
+#ifndef GTXLAB_NEURAL_Y
+#define GTXLAB_NEURAL_Y 16
+#endif
+#define GTXLAB_NEURAL_TILE_Y (GTXLAB_NEURAL_Y + 2 * BORDER)
 // GTXLab: for a 16x16 group on a 32-bank GPU, a warp spans two rows.
 // Pitch 48 (16 modulo 32) maps those rows to disjoint bank sets for
 // each neighborhood tap. Logical tile coordinates and values are unchanged.
 #if defined(VK_MODE)
-groupshared float s_luma[TILE][TILE];
+groupshared float s_luma[GTXLAB_NEURAL_TILE_Y][TILE];
 #else
-groupshared float s_luma[TILE][48];
+groupshared float s_luma[GTXLAB_NEURAL_TILE_Y][48];
 #endif
 
 float GetLuma(float3 rgb)
@@ -790,11 +794,11 @@ void WritePassthrough(int2 p, float3 c, float alpha, float intensity)
 // Main
 // -----------------------------------------------------------------------------
 
-[numthreads(16, 16, 1)]
+[numthreads(16, GTXLAB_NEURAL_Y, 1)]
 void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uint3 Gid : SV_GroupID,
             uint GIndex : SV_GroupIndex)
 {
-    const int2 groupOrigin = int2(Gid.xy) * 16 - BORDER;
+    const int2 groupOrigin = int2(Gid.xy) * int2(16, GTXLAB_NEURAL_Y) - BORDER;
     const int2 p = int2(DTid.xy);
 
     // GTXLab: reuse the centre colour for the output and the luminance tile.
@@ -809,14 +813,14 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
 
     // Top and bottom halo rows, then the two side strips. No overlapping writes.
     const uint horizontalHalo = 2 * BORDER * TILE;
-    const uint haloCount = horizontalHalo + 16 * 2 * BORDER;
+    const uint haloCount = horizontalHalo + GTXLAB_NEURAL_Y * 2 * BORDER;
     if (GIndex < haloCount)
     {
         int2 local;
         if (GIndex < horizontalHalo)
         {
             const uint row = GIndex / TILE;
-            local = int2(GIndex % TILE, row < BORDER ? row : row + 16);
+            local = int2(GIndex % TILE, row < BORDER ? row : row + GTXLAB_NEURAL_Y);
         }
         else
         {
@@ -1082,3 +1086,4 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     Dest[p] = float4(outColor, source.a);
 }
 )";
+
