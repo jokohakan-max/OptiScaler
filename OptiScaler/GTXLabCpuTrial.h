@@ -19,9 +19,65 @@ struct Totals
 struct Policy
 {
     uint32_t previous = 0;
-    unsigned stable = 0, qualified = 0;
+    unsigned stable = 0;
     bool disabled = false;
     Clock::time_point finished {};
+    unsigned pairs = 0;
+    double controlWall = 0, testWall = 0, controlCycles = 0, testCycles = 0;
+    bool haveControl = false;
+    double pairWall = 0, pairCycles = 0;
+    unsigned delayUs = 1000;
+    unsigned safetyStop = 0;
+
+    void ResetSeries()
+    {
+        stable = 0;
+        haveControl = false;
+    }
+
+    // A fresh local control is mandatory. Learn only from valid pairs.
+    // Compare timer-inclusive wall time and cycles, never just SDK time.
+    void Feedback(Totals& stats, unsigned group, double wall, double cycles, bool valid)
+    {
+        if (!group || disabled)
+            return;
+        if (!valid || !(cycles > 0.0) || !(wall > 0.0 && wall < 80.0))
+            safetyStop = 1;
+        else if (group == 1)
+        {
+            if (wall < 20.0)
+            {
+                ResetSeries();
+                return;
+            }
+            pairWall = wall;
+            pairCycles = cycles;
+            haveControl = true;
+            return;
+        }
+        else if (group == 2)
+        {
+            haveControl = false;
+            controlWall += pairWall;
+            controlCycles += pairCycles;
+            testWall += wall;
+            testCycles += cycles;
+            if (++pairs < 32)
+                return;
+
+            if (testWall > controlWall + 8.0 || testCycles >= controlCycles)
+                safetyStop = 2;
+            else
+                delayUs = 2000;
+            pairs = 0;
+            controlWall = testWall = controlCycles = testCycles = 0.0;
+        }
+        if (safetyStop)
+        {
+            disabled = true;
+            ++stats.stopped;
+        }
+    }
 
     bool Candidate(uint32_t id, bool eligible, Clock::time_point now)
     {
@@ -29,7 +85,7 @@ struct Policy
             return false;
         if (!eligible || !id || !previous || id != previous + 1u || now < finished ||
             now - finished > std::chrono::milliseconds(65))
-            stable = 0;
+            ResetSeries();
         previous = eligible ? id : 0;
         return stable >= 8;
     }
@@ -37,20 +93,25 @@ struct Policy
     // 0 means unmeasured, 1 is the original path, 2 tests a CPU yield.
     unsigned Choose(bool pending, bool foreground)
     {
-        return pending && foreground ? 1u + (++qualified % 2u == 0) : 0u;
+        if (!pending || !foreground)
+        {
+            ResetSeries();
+            return 0;
+        }
+        return haveControl ? 2u : 1u;
     }
 
     void Finish(Totals& stats, unsigned group, double timer, double sdk, bool success, Clock::time_point now)
     {
         finished = now;
         if (!previous || !success || !(sdk >= 20.0 && sdk < 80.0))
-            stable = 0;
+            ResetSeries();
         else if (stable < 8)
             ++stable;
         if (!group)
             return;
         if (!success || !(sdk >= 0.0 && sdk < 150.0) ||
-            (group == 2 && (!(timer > 0.0 && timer < 3.5) || sdk < 8.0)))
+            (group == 2 && (!(timer > 0.0 && timer < delayUs / 1000.0 + 1.5) || sdk < 8.0)))
         {
             ++stats.stopped;
             disabled = true;
@@ -88,7 +149,7 @@ inline bool Foreground()
 
 // A negative return permanently retires this experiment on the calling
 // thread. The SDK call that follows always runs, even on a timer error.
-inline double YieldCpu()
+inline double YieldCpu(unsigned delayUs = 2000)
 {
     const auto start = Clock::now();
     constexpr DWORD highResolution = 0x00000002;
@@ -96,9 +157,9 @@ inline double YieldCpu()
     if (!timer)
         return -1.0;
     LARGE_INTEGER due {};
-    due.QuadPart = -20000;
+    due.QuadPart = -10LL * delayUs;
     const bool woke = SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) &&
-                      WaitForSingleObject(timer, 3) == WAIT_OBJECT_0;
+                      WaitForSingleObject(timer, delayUs / 1000 + 1) == WAIT_OBJECT_0;
     CloseHandle(timer);
     return woke ? std::chrono::duration<double, std::milli>(Clock::now() - start).count() : -1.0;
 }

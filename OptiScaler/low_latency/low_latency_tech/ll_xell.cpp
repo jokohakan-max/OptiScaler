@@ -185,21 +185,31 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
         {
             group = policy.Choose(true, GTXLabCpuTrial::Foreground());
             readTrial = group && trialStart.read();
+            if (group && !readTrial)
+            {
+                policy.disabled = true;
+                ++stats.trial.stopped;
+                group = 0;
+            }
             if (group == 2)
             {
-                timerMs = GTXLabCpuTrial::YieldCpu();
+                timerMs = GTXLabCpuTrial::YieldCpu(policy.delayUs);
                 overlap.before = overlap.fence->GetCompletedValue();
             }
         }
         GtxSdkSample before, after;
-        const bool measured = sample && before.read();
+        const bool shareControl = sample && group == 1 && readTrial;
+        if (shareControl)
+            before = trialStart;
+        const bool measured = sample && (shareControl || before.read());
         const auto start = std::chrono::steady_clock::now();
         const auto result = o_xellSleep(xell_context, frame_id);
         const auto elapsed =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        const bool haveAfter = measured && result == XELL_RESULT_SUCCESS && after.read();
         if (sample)
         {
-            if (measured && result == XELL_RESULT_SUCCESS && after.read() && after.cpu >= before.cpu &&
+            if (haveAfter && after.cpu >= before.cpu &&
                 after.cycles >= before.cycles)
             {
                 ++stats.timed;
@@ -216,7 +226,13 @@ void XeLL::xell_sleep(uint32_t frame_id, bool fallback, bool inferred)
             auto& trial = stats.trial;
             policy.Finish(trial, group, timerMs, elapsed, result == XELL_RESULT_SUCCESS,
                           GTXLabCpuTrial::Clock::now());
-            if (readTrial && !policy.disabled && trialEnd.read() && trialEnd.cpu >= trialStart.cpu)
+            if (sample && haveAfter)
+                trialEnd = after;
+            const bool valid = readTrial && !policy.disabled && (sample ? haveAfter : trialEnd.read()) &&
+                               trialEnd.cpu >= trialStart.cpu && trialEnd.cycles >= trialStart.cycles;
+            policy.Feedback(trial, group, elapsed + timerMs,
+                            valid ? static_cast<double>(trialEnd.cycles - trialStart.cycles) : 0.0, valid);
+            if (valid)
             {
                 const double cpu = (trialEnd.cpu - trialStart.cpu) / 10000.0;
                 if (group == 1)

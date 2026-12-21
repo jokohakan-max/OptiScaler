@@ -25,6 +25,18 @@ class GpuTime_Dx12
     ~GpuTime_Dx12();
 
     void Start(ID3D12GraphicsCommandList* cmdList);
+
+    // Advance by one real evaluation even if no query was submitted.
+    // Never reuse the old measurement from an unsampled ring slot.
+    void Skip()
+    {
+        if (_init && _queryHeap)
+        {
+            _currentFrameIndex = (_currentFrameIndex + 1) % QUERY_BUFFER_COUNT;
+            _pending[_currentFrameIndex] = 0;
+            _split = false;
+        }
+    }
     void Split(ID3D12GraphicsCommandList* cmdList);
     void End(ID3D12GraphicsCommandList* cmdList);
 

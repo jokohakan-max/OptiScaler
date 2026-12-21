@@ -85,6 +85,43 @@ void IFeature_Dx12::ForwardMotionDepth(ID3D12GraphicsCommandList* list, ID3D12Re
     _barrierTransitions.emplace_back(depth, depthState, read);
 }
 
+void IFeature_Dx12::ForwardXeSSInputs(ID3D12GraphicsCommandList* list, ID3D12Resource* color,
+                                      D3D12_RESOURCE_STATES colorState, ID3D12Resource* motion,
+                                      D3D12_RESOURCE_STATES motionState, ID3D12Resource* depth,
+                                      D3D12_RESOURCE_STATES depthState)
+{
+    constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    const auto simple = [](D3D12_RESOURCE_STATES state) {
+        return state == D3D12_RESOURCE_STATE_RENDER_TARGET || state == D3D12_RESOURCE_STATE_DEPTH_WRITE ||
+               state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS || state == D3D12_RESOURCE_STATE_COMMON ||
+               state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE || state == D3D12_RESOURCE_STATE_DEPTH_READ;
+    };
+    if (!color || !motion || !depth || color == motion || color == depth || motion == depth ||
+        !simple(colorState) || !simple(motionState) || !simple(depthState) ||
+        IsPadBuffer(color) || IsPadBuffer(motion) || IsPadBuffer(depth))
+    {
+        if (color)
+            ForwardBarrier(list, color, colorState, read);
+        ForwardMotionDepth(list, motion, motionState, depth, depthState);
+        return;
+    }
+
+    ID3D12Resource* const resources[] = { color, motion, depth };
+    const D3D12_RESOURCE_STATES states[] = { colorState, motionState, depthState };
+    D3D12_RESOURCE_BARRIER batch[3] {};
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        batch[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        batch[i].Transition.pResource = resources[i];
+        batch[i].Transition.StateBefore = states[i];
+        batch[i].Transition.StateAfter = read;
+        batch[i].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    }
+    list->ResourceBarrier(3, batch);
+    for (unsigned i = 0; i < 3; ++i)
+        _barrierTransitions.emplace_back(resources[i], states[i], read);
+}
+
 void IFeature_Dx12::RestoreBarriers(ID3D12GraphicsCommandList* InCommandList)
 {
     if (_barrierTransitions.empty())
@@ -419,6 +456,8 @@ bool IFeature_Dx12::Init(ID3D12Device* InDevice, ID3D12GraphicsCommandList* InCo
         OutputScaler.reset();
         if (Config::Instance()->OutputScalingEnabled.value_or_default())
             OutputScaler = std::make_unique<OS_Dx12>("Output Scaling", InDevice, (TargetWidth() < DisplayWidth()));
+        _gtxCadence = {};
+        _gtxStageOmitted = 0;
         _gpuStageStats = {};
         _lastGpuStageReportMs = 0;
         _fsrCost = {};
@@ -831,7 +870,21 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     if (placeOutput)
         SetSubrectBase(InParameters, SubrectSlot::Output, 0, 0);
 
-    UpscalerTime->Start(InCommandList);
+    const bool primary = State::Instance().currentFeature == this && State::Instance().gameName == "Starfield";
+    static const bool fullTiming = [] {
+        wchar_t setting[2] {};
+        return GetEnvironmentVariableW(L"GTXLAB_FULL_STAGE_TIMING", setting, 2) == 1 && setting[0] == L'1';
+    }();
+    const bool measure = _gtxCadence.Measure(primary && upscaler == Upscaler::XeSS && directInput &&
+                                             paramOutput && !fullTiming && !State::Instance().xessDebug &&
+                                             !State::Instance().GtxUpscalerTransitionPending());
+    if (measure)
+        UpscalerTime->Start(InCommandList);
+    else
+    {
+        UpscalerTime->Skip();
+        ++_gtxStageOmitted;
+    }
 
     // Game's real output, our pass buffers track their own state
     std::optional<int32_t> outputBarrier = Config::Instance()->OutputResourceBarrier;
@@ -854,10 +907,13 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     // The common FFX -> sharpening path has just one post-pass. Keep its
     // transition inside stage two and resolve all timestamps after that pass.
     pairedTiming = evalResult && directInput && paramOutput;
-    if (pairedTiming)
-        UpscalerTime->Split(InCommandList);
-    else
-        UpscalerTime->End(InCommandList);
+    if (measure)
+    {
+        if (pairedTiming)
+            UpscalerTime->Split(InCommandList);
+        else
+            UpscalerTime->End(InCommandList);
+    }
 
     InParameters->Set(NVSDK_NGX_Parameter_Output, paramOutput);
 
@@ -879,7 +935,8 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     if (pairedTiming)
     {
         const bool dispatched = dispatchRcas(directInput, paramOutput);
-        UpscalerTime->End(InCommandList);
+        if (measure)
+            UpscalerTime->End(InCommandList);
         if (!dispatched)
         {
             RestoreBarriers(InCommandList);
@@ -922,6 +979,8 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
 
     // After Imgui, which expects the output in UAV
     RestoreBarriers(InCommandList);
+    if (primary && evalResult)
+        GTXLabFramePolicy::Publish(upscaler == Upscaler::XeSS ? 1u : upscaler == Upscaler::FFX ? 2u : 3u);
 
     return evalResult;
 }
@@ -1260,6 +1319,11 @@ void IFeature_Dx12::ReportGpuStageTimes()
     {
         LOG_INFO("GTXLab GPU stages (ms): upscaler_n={} avg={:.3f} peak={:.3f}; sharpen_n={} avg={:.3f} peak={:.3f}; output_n={} avg={:.3f} peak={:.3f}",
                  u.count, mean(u), u.peak, r.count, mean(r), r.peak, o.count, mean(o), o.peak);
+    }
+    if (_gtxStageOmitted)
+    {
+        LOG_INFO("GTXLab XeSS stage sampling: skipped_pairs={}", _gtxStageOmitted);
+        _gtxStageOmitted = 0;
     }
     _gpuStageStats = {};
     _lastGpuStageReportMs = now;

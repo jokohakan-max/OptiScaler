@@ -2,6 +2,7 @@
 #include "XeFG_Dx12.h"
 #include "GTXLabRestart.h"
 #include "../../GTXLabWaitOverlap.h"
+#include "../../GTXLabFramePolicy.h"
 
 #include <hudfix/Hudfix_Dx11.h>
 #include <hudfix/Hudfix_Dx12.h>
@@ -938,6 +939,16 @@ void XeFG_Dx12::ObserveRecoveryTransition()
     if (!Config::Instance()->GTXLabXeFGPerformanceRecovery.value_or_default() ||
         state.activeFgInput != FGInput::DLSSG || state.isShuttingDown)
         return;
+
+    const auto generation = GTXLabFramePolicy::generation.load(std::memory_order_acquire);
+    if (_gtxBackendGeneration != generation)
+    {
+        _gtxBackendGeneration = generation;
+        ClearRecoveryHistory("backend_switch");
+        _recoveryInterrupted = true;
+        _submittedGapMs = 0.0;
+        _stageGate.Stop(8);
+    }
 
     // Expire before an epoch change or present gap can arm against a stale
     // reference. A hold alone never triggers an SDK operation.
@@ -2121,12 +2132,18 @@ bool XeFG_Dx12::Dispatch()
         _previousRawTimingMs = rawTimingMs;
         _sequentialInputs = sequential && !constData.resetHistory ? std::min(armAfter, _sequentialInputs + 1u) : 0u;
         _submittedForward = haveBasis ? cameraDirection : GTXLabCamera::Direction {};
+        if (_gtxStageCount != static_cast<unsigned>(_framesToInterpolate))
+        {
+            if (_gtxStageCount)
+                _stageGate.Stop(8);
+            _gtxStageCount = static_cast<unsigned>(_framesToInterpolate);
+        }
         _stageCandidate = guardStarfield && sequential && !constData.resetHistory && !_reset[fIndex] &&
-                          !timingFallback && !_generationOff && _framesToInterpolate == 3 &&
+                          !timingFallback && !_generationOff && GTXLabFramePolicy::FixedStage(_gtxStageCount) &&
                           !cfg.FGXeFGDynamicMFG.value_or_default() && !state.GtxUpscalerTransitionPending() &&
                           !_recoveryRequested && !_restartRequest.issued && !state.scChanged && !state.fgChanged &&
                           _recoveryOverBytes == 0 && willDispatchFrame == _frameCount;
-        SampleDirect(_stageCandidate, willDispatchFrame);
+        SampleDirect(_stageCandidate && _gtxStageCount == 3, willDispatchFrame);
         _lastSubmittedInput = willDispatchFrame;
     }
 
@@ -2437,12 +2454,13 @@ void XeFG_Dx12::ClearFrameStorage(int index)
 void XeFG_Dx12::AfterXeFGPresent(bool complete, double presentMs)
 {
     _deferCounter.store(false, std::memory_order_relaxed);
-    if (!_stageCandidate && !_stageGate.active && _framesToInterpolate != 3)
+    if (!_stageCandidate && !_stageGate.active && !GTXLabFramePolicy::FixedStage(_framesToInterpolate))
         return;
     ++_stageAttempts;
     const auto id = _lastSubmittedInput;
     const bool good = complete && _stageCandidate && id == _frameCount && IsGenerating() &&
-                      _framesToInterpolate == 3 && !_generationOff;
+                      GTXLabFramePolicy::FixedStage(_gtxStageCount) && !_generationOff &&
+                      _gtxStageCount == static_cast<unsigned>(_framesToInterpolate);
     _stageCandidate = false;
     if (!_stageGate.Accept(id, good, _presentIntervalMs, presentMs))
         return;
@@ -2475,7 +2493,8 @@ void XeFG_Dx12::AfterXeFGPresent(bool complete, double presentMs)
         }
         _stageRecycled += recycled;
         ++_stagePrepared;
-        _deferCounter.store(true, std::memory_order_relaxed);
+        // Keep the older counter deferral and direct-queue sampling specific to 4X.
+        _deferCounter.store(_gtxStageCount == 3, std::memory_order_relaxed);
     }
     catch (const std::bad_alloc&)
     {

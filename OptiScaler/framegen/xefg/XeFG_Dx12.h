@@ -147,6 +147,7 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     GTXLabOverlap::Slot<FG_ResourceType, Dx12Resource> _stage[BUFFER_COUNT];
     GTXLabOverlap::Gate _stageGate {};
     bool _stageCandidate = false;
+    unsigned _gtxStageCount = 0, _gtxBackendGeneration = 0;
     unsigned _stageAttempts = 0, _stagePrepared = 0, _stageRecycled = 0, _stagePeakUs = 0;
     unsigned _slotHits[BUFFER_COUNT] {}, _stageHits = 0;
     std::atomic<bool> _deferCounter { false };

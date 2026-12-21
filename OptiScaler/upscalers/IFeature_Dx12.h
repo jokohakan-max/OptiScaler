@@ -3,6 +3,7 @@
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 #include "IFeature.h"
+#include "../GTXLabFramePolicy.h"
 
 #include "SysUtils.h"
 #include <Util.h>
@@ -44,6 +45,8 @@ class IFeature_Dx12 : public virtual IFeature
     std::array<GpuStageStats, 3> _gpuStageStats {};
     ULONGLONG _lastGpuStageReportMs = 0;
     void ReportGpuStageTimes();
+    GTXLabFramePolicy::Cadence _gtxCadence {};
+    unsigned _gtxStageOmitted = 0;
 
     // Keep per-instance samples. A matched restart can consult a short-lived scalar reference.
     struct FsrCostHistory
@@ -133,6 +136,10 @@ class IFeature_Dx12 : public virtual IFeature
     void ForwardBarrier(ID3D12GraphicsCommandList* InCommandList, ID3D12Resource* InResource,
                         D3D12_RESOURCE_STATES InBeforeState, D3D12_RESOURCE_STATES InAfterState);
 
+    void ForwardXeSSInputs(ID3D12GraphicsCommandList* list, ID3D12Resource* color, D3D12_RESOURCE_STATES colorState,
+                           ID3D12Resource* motion, D3D12_RESOURCE_STATES motionState, ID3D12Resource* depth,
+                           D3D12_RESOURCE_STATES depthState);
+
     // Consecutive transitions with no command between them.
     void ForwardMotionDepth(ID3D12GraphicsCommandList* list, ID3D12Resource* motion, D3D12_RESOURCE_STATES motionState,
                             ID3D12Resource* depth, D3D12_RESOURCE_STATES depthState);
@@ -158,7 +165,7 @@ class IFeature_Dx12 : public virtual IFeature
     virtual bool InitInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters) = 0;
     virtual bool EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters) = 0;
 
-    // Borrowed for one FFX evaluation only. No resource survives this call.
+    // Borrowed for one FFX or XeSS evaluation only. No resource survives this call.
     struct RcasFrameInputs
     {
         ID3D12Resource* motion = nullptr;

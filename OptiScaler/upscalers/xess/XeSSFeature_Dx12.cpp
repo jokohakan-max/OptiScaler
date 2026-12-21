@@ -86,6 +86,11 @@ bool XeSSFeatureDx12::EvaluateXeSS(ID3D12GraphicsCommandList* InCommandList, NVS
     if (InParameters->Get(NVSDK_NGX_Parameter_Color, &paramColor) != NVSDK_NGX_Result_Success)
         InParameters->Get(NVSDK_NGX_Parameter_Color, (void**) &paramColor);
 
+    std::optional<D3D12_RESOURCE_STATES> pendingColor;
+    const auto flushColor = [&]() {
+        if (pendingColor)
+            ForwardBarrier(InCommandList, paramColor, *pendingColor, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    };
     if (paramColor)
     {
         LOG_DEBUG("Color exist..");
@@ -94,8 +99,13 @@ bool XeSSFeatureDx12::EvaluateXeSS(ID3D12GraphicsCommandList* InCommandList, NVS
 
         if (std::optional<int32_t> barrier = Config::Instance()->ColorResourceBarrier; barrier.has_value())
         {
-            ForwardBarrier(InCommandList, paramColor, (D3D12_RESOURCE_STATES) barrier.value(),
-                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            // A direct pass has no intervening graphics commands before the
+            // velocity/depth transitions. Keep the early error paths intact.
+            if (inputs && inputs->motion && inputs->depth && !debugNames)
+                pendingColor = static_cast<D3D12_RESOURCE_STATES>(*barrier);
+            else
+                ForwardBarrier(InCommandList, paramColor, (D3D12_RESOURCE_STATES) barrier.value(),
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
         else if (State::Instance().NVNGX_Engine == NVSDK_NGX_ENGINE_TYPE_UNREAL ||
                  State::Instance().gameQuirks & GameQuirk::ForceUnrealEngine)
@@ -138,6 +148,7 @@ bool XeSSFeatureDx12::EvaluateXeSS(ID3D12GraphicsCommandList* InCommandList, NVS
     }
     else
     {
+        flushColor();
         LOG_ERROR("MotionVectors not exist!!");
         return false;
     }
@@ -157,6 +168,7 @@ bool XeSSFeatureDx12::EvaluateXeSS(ID3D12GraphicsCommandList* InCommandList, NVS
     }
     else
     {
+        flushColor();
         LOG_ERROR("Output not exist!!");
         return false;
     }
@@ -180,23 +192,34 @@ bool XeSSFeatureDx12::EvaluateXeSS(ID3D12GraphicsCommandList* InCommandList, NVS
         }
         else
         {
+            flushColor();
             LOG_ERROR("Depth not exist!!");
             return false;
         }
     }
 
-    // The V0.12 helper preserves order and falls back for aliases, pads,
-    // combined states and identity transitions. No intervening GPU work.
-    if (motionBarrier && depthBarrier)
-        ForwardMotionDepth(InCommandList, params.pVelocityTexture,
-                           (D3D12_RESOURCE_STATES) *motionBarrier, params.pDepthTexture,
-                           (D3D12_RESOURCE_STATES) *depthBarrier);
-    else if (motionBarrier)
-        ForwardBarrier(InCommandList, params.pVelocityTexture, (D3D12_RESOURCE_STATES) *motionBarrier,
-                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    else if (depthBarrier)
-        ForwardBarrier(InCommandList, params.pDepthTexture, (D3D12_RESOURCE_STATES) *depthBarrier,
-                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (pendingColor && motionBarrier && depthBarrier)
+    {
+        ForwardXeSSInputs(InCommandList, paramColor, *pendingColor, params.pVelocityTexture,
+                          (D3D12_RESOURCE_STATES) *motionBarrier, params.pDepthTexture,
+                          (D3D12_RESOURCE_STATES) *depthBarrier);
+    }
+    else
+    {
+        flushColor();
+        // The V0.12 helper preserves order and falls back for aliases, pads,
+        // combined states and identity transitions. No intervening GPU work.
+        if (motionBarrier && depthBarrier)
+            ForwardMotionDepth(InCommandList, params.pVelocityTexture,
+                               (D3D12_RESOURCE_STATES) *motionBarrier, params.pDepthTexture,
+                               (D3D12_RESOURCE_STATES) *depthBarrier);
+        else if (motionBarrier)
+            ForwardBarrier(InCommandList, params.pVelocityTexture, (D3D12_RESOURCE_STATES) *motionBarrier,
+                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        else if (depthBarrier)
+            ForwardBarrier(InCommandList, params.pDepthTexture, (D3D12_RESOURCE_STATES) *depthBarrier,
+                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
 
     if (!AutoExposure())
     {
