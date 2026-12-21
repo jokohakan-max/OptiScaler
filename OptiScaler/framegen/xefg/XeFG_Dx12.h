@@ -28,6 +28,9 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     uint32_t _width = 0;
     uint32_t _height = 0;
     bool _infiniteDepth = false;
+    bool _reportedSkyProjection = false;
+    uint64_t _skyVelocityWidth[BUFFER_COUNT] {};
+    uint32_t _skyVelocityHeight[BUFFER_COUNT] {};
     // A missing input consumes a dispatch ID; reset on the next complete frame.
     bool _resetAfterMissingInputs = false;
 

@@ -1852,14 +1852,26 @@ bool XeFG_Dx12::Dispatch()
     if (cfg.FGXeFGDepthInverted.value_or_default())
         std::swap(cameraNear, cameraFar);
 
-    if (_infiniteDepth && cameraFar > cameraNear)
+    const auto& sky = _gtxSky[fIndex];
+    const bool useSky = guardStarfield && cfg.GTXLabXeFGFrameSlotGuard.value_or_default() && sky.valid;
+    const bool infinite = useSky ? sky.infinite : _infiniteDepth;
+    if (infinite && cameraFar > cameraNear)
         cameraFar = std::numeric_limits<float>::infinity();
-    else if (_infiniteDepth && cameraNear > cameraFar)
+    else if (infinite && cameraNear > cameraFar)
         cameraNear = std::numeric_limits<float>::infinity();
 
     // Cyberpunk seems to be sending LH so do the same
     // it also sends some extra data in usually empty spots but no idea what that is
-    if (cameraNear > 0.f && cameraFar > 0.f &&
+    if (useSky && sky.exact)
+    {
+        memcpy(constData.projectionMatrix, sky.projection, sizeof(sky.projection));
+        if (!_reportedSkyProjection)
+        {
+            LOG_INFO("GTXLab sky: validated original perspective coefficients");
+            _reportedSkyProjection = true;
+        }
+    }
+    else if (cameraNear > 0.f && cameraFar > 0.f &&
         !XMScalarNearEqual(_cameraVFov[fIndex], 0.0f, 0.00001f) &&
         !XMScalarNearEqual(_cameraAspectRatio[fIndex], 0.0f, 0.00001f))
     {
@@ -1919,6 +1931,12 @@ bool XeFG_Dx12::Dispatch()
     constData.jitterOffsetY = _jitterY[fIndex];
     constData.motionVectorScaleX = _mvScaleX[fIndex];
     constData.motionVectorScaleY = _mvScaleY[fIndex];
+    if (useSky)
+    {
+        // Width and height from the successful velocity tag of this frame.
+        GTXLabSky::Scale(sky.rawX, sky.rawY, _skyVelocityWidth[fIndex], _skyVelocityHeight[fIndex],
+                         constData.motionVectorScaleX, constData.motionVectorScaleY);
+    }
 
     const bool skipReset = cfg.FGSkipReset.value_or_default();
     if (!skipReset)
@@ -2956,6 +2974,8 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
         }
         else if (type == FG_ResourceType::Velocity)
         {
+            _skyVelocityWidth[fIndex] = fResource->width;
+            _skyVelocityHeight[fIndex] = fResource->height;
             _velocityTaggedFrame[fIndex].store(taggedFrame, std::memory_order_release);
             _denseReady[fIndex].fetch_or(ReadyBit(FG_ResourceType::Velocity), std::memory_order_release);
         }

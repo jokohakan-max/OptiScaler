@@ -34,6 +34,7 @@ UINT64 IFGFeature::StartNewFrame()
     }
 
     auto fIndex = GetIndex();
+    _gtxSky[fIndex] = {};
     LOG_DEBUG("_frameCount: {}, fIndex: {}", _frameCount, fIndex);
 
     if (DenseReadiness())
@@ -242,6 +243,14 @@ void IFGFeature::SetMVScale(float x, float y, int index)
 
     _mvScaleX[index] = x;
     _mvScaleY[index] = y;
+}
+
+void IFGFeature::SetSkyConstants(const GTXLabSky::Frame& data, int index)
+{
+    if (index < 0)
+        index = GetIndex();
+    if (index >= 0 && index < BUFFER_COUNT)
+        _gtxSky[index] = data;
 }
 
 void IFGFeature::SetCameraValues(float nearValue, float farValue, float vFov, float aspectRatio, float meterFactor,

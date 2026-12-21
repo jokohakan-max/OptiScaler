@@ -283,6 +283,22 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
             if (constantIndex < 0)
                 return true;
         }
+        // Keep projection and normalized motion factors alongside the same
+        // constants slot, rather than using the last resource tag or depth mode.
+        if (slotGuard && state.gameName == "Starfield" && config->GTXLabXeFGTemporalGuard.value_or_default())
+        {
+            GTXLabSky::Frame sky {};
+            sky.valid = true;
+            sky.infinite = infiniteDepth;
+            sky.rawX = data.mvecScale.x;
+            sky.rawY = data.mvecScale.y;
+            float matrix[16];
+            memcpy(matrix, &data.cameraViewToClip, sizeof(matrix));
+            sky.exact = data.orthographicProjection == sl::Boolean::eFalse &&
+                        (data.depthInverted == sl::Boolean::eTrue || data.depthInverted == sl::Boolean::eFalse) &&
+                        GTXLabSky::Projection(matrix, data.depthInverted == sl::Boolean::eTrue, sky.projection);
+            fgOutput->SetSkyConstants(sky, constantIndex);
+        }
         fgOutput->SetCameraValues(data.cameraNear, data.cameraFar, data.cameraFOV, data.cameraAspectRatio, 0.0f,
                                   constantIndex);
 

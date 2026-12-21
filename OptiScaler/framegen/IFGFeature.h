@@ -1,4 +1,5 @@
 #pragma once
+#include "GTXLabSky.h"
 #include "SysUtils.h"
 #include <OwnedMutex.h>
 #include <dxgi1_6.h>
@@ -54,6 +55,7 @@ class IFGFeature
   protected:
     float _jitterX[BUFFER_COUNT] = {};
     float _jitterY[BUFFER_COUNT] = {};
+    GTXLabSky::Frame _gtxSky[BUFFER_COUNT] {};
     float _mvScaleX[BUFFER_COUNT] = {};
     float _mvScaleY[BUFFER_COUNT] = {};
     float _cameraNear[BUFFER_COUNT] = {};
@@ -186,6 +188,7 @@ class IFGFeature
     void SetPresentFrame(UINT64 frame);
     void SetJitter(float x, float y, int index = -1);
     void SetMVScale(float x, float y, int index = -1);
+    void SetSkyConstants(const GTXLabSky::Frame& data, int index = -1);
     void SetCameraValues(float nearValue, float farValue, float vFov, float aspectRatio, float meterFactor = 0.0f,
                          int index = -1);
     void SetCameraData(float cameraPosition[3], float cameraUp[3], float cameraRight[3], float cameraForward[3],
