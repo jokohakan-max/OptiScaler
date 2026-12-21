@@ -258,6 +258,7 @@ struct RootBindings
     std::shared_ptr<const RootSigLayout> layout; // nullptr if the signature wasn't created through our hook
     std::vector<RootArg> args;
     uint32_t generation = 0;
+    size_t activeArgs = 0;
     // Allocate DWORD storage only for root constants, not descriptor tables/views.
     RootConstantPool constantValues;
 
@@ -267,7 +268,15 @@ struct RootBindings
         layout = std::move(newLayout);
         // A rebind invalidates all arguments in constant time. Keep only
         // high-water storage, never replay a slot from another generation.
+        InvalidateArguments();
+    }
+
+    // Keep initialized high-water slots across Close/Reset. Generation
+    // excludes stale entries; restore visits only the written prefix.
+    void InvalidateArguments()
+    {
         constantValues.clear();
+        activeArgs = 0;
         if (++generation == 0)
         {
             args.clear();
@@ -282,6 +291,7 @@ struct RootBindings
             return nullptr;
         if (index >= args.size())
             args.resize(layout ? limit : index + 1);
+        activeArgs = std::max(activeArgs, static_cast<size_t>(index) + 1);
         auto& arg = args[index];
         if (arg.generation != generation)
         {
@@ -297,8 +307,7 @@ struct RootBindings
     {
         signature = nullptr;
         layout.reset();
-        args.clear();
-        constantValues.clear();
+        InvalidateArguments();
     }
 };
 
@@ -350,6 +359,7 @@ static RootRestoreHook<PFN_SetGraphicsRootUnorderedAccessView> s_SetGraphicsRoot
 
 static std::mutex s_lateHookMutex;
 static bool s_lateHooksInstalled = false;
+static std::atomic<bool> s_lateHookAttemptComplete { false };
 
 // Raised while a late hook calls down the chain and while restoring
 static thread_local int t_suppressRecording = 0;
@@ -1156,7 +1166,7 @@ struct CmdListHookConfig
 
 void D3D12Hooks::HookToCommandListLate(ID3D12GraphicsCommandList* commandList)
 {
-    if (commandList == nullptr)
+    if (commandList == nullptr || s_lateHookAttemptComplete.load(std::memory_order_acquire))
         return;
 
     std::lock_guard<std::mutex> lock(s_lateHookMutex);
@@ -1209,6 +1219,7 @@ void D3D12Hooks::HookToCommandListLate(ID3D12GraphicsCommandList* commandList)
         ForEachCmdListHook([](auto& hook) { hook.o_lateHook = nullptr; });
         LOG_WARN("Hooking command list functions Late failed");
     }
+    s_lateHookAttemptComplete.store(true, std::memory_order_release);
 }
 
 static void HookToCommandList(ID3D12Device* InDevice)
@@ -1337,7 +1348,7 @@ static void RestoreBindings(ID3D12GraphicsCommandList* cmdList, const RootBindin
                   (UINT64) bindings.signature);
     }
 
-    for (UINT i = 0; i < static_cast<UINT>(bindings.args.size()); ++i)
+    for (UINT i = 0; i < static_cast<UINT>(bindings.activeArgs); ++i)
     {
         const auto& arg = bindings.args[i];
         if (arg.generation != bindings.generation)
